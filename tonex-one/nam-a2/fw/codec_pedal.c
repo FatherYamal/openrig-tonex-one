@@ -11,9 +11,9 @@
  *   The guitar reaches VIN1 through two analog paths: L = low gain, R = high gain (~+20.8 dB).
  *   SAI1 TX synchronous on B1_01 -> PCM1789 DAC (plays with its reset defaults, no control bus needed).
  *   Analog output: B0_00 HIGH releases the output; LOW or floating = muted (probe/floatstep.py with the
- *     microphone detector, 2026-12-08: the tone is audible exactly while B0_00 is HIGH). B1_09 HIGH
- *     switches on a ~3.25 V rail (AD_B1_04 follows it); it was HIGH in every probe run, so it is raised
- *     too (not tested without it).
+ *     microphone detector, 2026-12-08: the tone is audible exactly while B0_00 is HIGH).
+ *   B1_09 HIGH switches on a ~3.25 V rail of unknown purpose (AD_B1_04 follows it). The output plays
+ *     the same without it (measured), so this driver leaves B1_09 alone.
  *
  * Input: dual-gain merge in codec_read_48 (tested on the Pedal, probe/fw/dualgain.c):
  *   - output = R delayed 32 samples; a look-ahead on the undelayed R crossfades over 32 samples to L*G
@@ -431,12 +431,9 @@ int codec_init(void) {
 
 /* Output control pads: weakest push-pull, as driven in the probe runs. */
 #define PAD_B0_00    74u                 /* GPIO2_IO00: output release, HIGH = playing, LOW/floating = muted */
-#define PAD_B1_09    99u                 /* GPIO2_IO25: switched ~3.25 V rail enable */
-static void out_ctl_init(void) {         /* muted, rail on */
+static void out_ctl_init(void) {         /* muted */
     REG32(PAD_MUX(PAD_B0_00)) = 0x15u; REG32(PAD_CTL(PAD_B0_00)) = (1u << 16) | (1u << 3);
     REG32(GPIO2_DR_) &= ~(1u << 0); REG32(GPIO2_GDIR_) |= (1u << 0);
-    REG32(PAD_MUX(PAD_B1_09)) = 0x15u; REG32(PAD_CTL(PAD_B1_09)) = (1u << 16) | (1u << 3);
-    REG32(GPIO2_DR_) |= (1u << 25); REG32(GPIO2_GDIR_) |= (1u << 25);
 }
 
 void codec_unmute(void) { REG32(GPIO2_DR_) |= (1u << 0); }
