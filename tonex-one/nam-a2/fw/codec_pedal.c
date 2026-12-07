@@ -430,8 +430,16 @@ uint32_t codec_rx_available(void) {
     return g_hw_rx_wr - g_hw_rx_rd;
 }
 
+/* The One splits the editor's input trim (dsp_set_input_trim_cc, -15..+15 dB) into an AK4619 analog preamp
+ * step (-6..+9 dB in 3 dB steps) and a digital remainder. The PCM1863 path has its own fixed dual-gain
+ * setup, so the step is applied digitally in codec_read_48 instead; otherwise only the +-1.5 dB remainder
+ * of the trim would reach the DSP. */
+static const float ADC_STEP_LIN[6] = { 0.50118723f, 0.70794578f, 1.0f, 1.41253754f, 1.99526231f, 2.81838293f };
+static volatile float g_adc_step_lin = 1.0f;
+void codec_set_adc_gain_step(uint8_t step) { g_adc_step_lin = ADC_STEP_LIN[step > 5u ? 5u : step]; }
+
 void codec_read_48(float out_l[48], float out_r[48]) {
-    static const float SCALE = 1.0f / 8388608.0f;   /* 24-bit R full scale -> 1.0 */
+    const float SCALE = g_adc_step_lin * (1.0f / 8388608.0f);   /* 24-bit R full scale -> 1.0, x preamp step */
     if (dg_recal) { dg_recal = 0u; dg_reset(); }
     uint32_t avail = g_hw_rx_wr - g_hw_rx_rd;
     if (avail > 144u) g_hw_rx_rd = g_hw_rx_wr - 48u;
@@ -508,7 +516,6 @@ void codec_set_hp_boost_steps(uint8_t steps) { (void)steps; }
 
 /* The One's analog preamp step has no Pedal equivalent yet: the two fixed analog paths plus the
  * dual-gain merge already cover the range. Left as a no-op so persisted settings stay harmless. */
-void codec_set_adc_gain_step(uint8_t step) { (void)step; }
 
 int codec_i2c_write(uint8_t reg, uint8_t val) { return i2c_write_reg(PCM1863_ADDR, reg, val); }
 int codec_i2c_read(uint8_t reg, uint8_t *val_out) { return i2c_read_reg(PCM1863_ADDR, reg, val_out); }

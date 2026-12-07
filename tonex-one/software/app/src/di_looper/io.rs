@@ -26,7 +26,12 @@ pub const MUTED_NOTE: &str = "Muted in Windows: the loop is silent";
 #[cfg(not(windows))]
 pub const MUTED_NOTE: &str = "Muted in macOS: the loop is silent";
 
-const TONEX_NAME_NEEDLE: &str = "ToneX One";
+/// Audio device names of the OpenRig firmware: the ToneX One and the TONEX Pedal port.
+const TONEX_NAME_NEEDLES: [&str; 2] = ["ToneX One", "ToneX Pedal"];
+
+fn is_tonex_name(name: &str) -> bool {
+    TONEX_NAME_NEEDLES.iter().any(|n| name.contains(n))
+}
 
 #[cfg(windows)]
 mod platform {
@@ -36,7 +41,7 @@ mod platform {
         pod_device::wasapi::devices(flow)
             .ok()?
             .into_iter()
-            .find(|d| d.name.contains(super::TONEX_NAME_NEEDLE))
+            .find(|d| super::is_tonex_name(&d.name))
             .map(|d| d.id)
     }
 
@@ -63,7 +68,7 @@ mod platform {
         openrig_audio::list_endpoints(flow)
             .ok()?
             .into_iter()
-            .find(|d| d.name.contains(super::TONEX_NAME_NEEDLE))
+            .find(|d| super::is_tonex_name(&d.name))
             .map(|d| d.id)
     }
 

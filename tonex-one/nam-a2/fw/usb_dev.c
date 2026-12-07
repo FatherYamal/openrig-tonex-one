@@ -242,10 +242,19 @@ static void handle_setup(void) {
                     ep0_send(g_ep0_buf, make_str_desc("OpenToneX"), wLength);
                     return;
                 } else if (didx == 2u) {
+#ifdef OPENRIG_BOARD_PEDAL
+                    /* Own name: the OpenRig app matches "ToneX One" or "ToneX Pedal" (pod-midi PORT_MATCHES). */
+                    ep0_send(g_ep0_buf, make_str_desc("ToneX Pedal"), wLength);
+#else
                     ep0_send(g_ep0_buf, make_str_desc("ToneX One"), wLength);
+#endif
                     return;
                 } else if (didx == 3u) {
+#ifdef OPENRIG_BOARD_PEDAL
+                    ep0_send(g_ep0_buf, make_str_desc("TONEX-PEDAL"), wLength);
+#else
                     ep0_send(g_ep0_buf, make_str_desc("TONEX-0002"), wLength);
+#endif
                     return;
                 }
             }

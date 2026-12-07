@@ -23,7 +23,7 @@ pub fn input_names() -> Vec<String> {
 /// loopback (which the ALSA sequencer lists first) and not this app's own ports, which ALSA lists
 /// too ("pod-tonex-out" talks to the pedal).
 pub fn is_controller_port(name: &str) -> bool {
-    !name.contains(crate::tonex::PORT_MATCH)
+    !crate::tonex::is_pedal_port(name)
         && !name.starts_with("Midi Through")
         && !name.starts_with(crate::tonex::MIDI_IN_CLIENT)
         && !name.starts_with(crate::tonex::MIDI_OUT_CLIENT)

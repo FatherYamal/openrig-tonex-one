@@ -13,7 +13,13 @@ use std::sync::mpsc::{channel, sync_channel, Receiver, SyncSender, TrySendError}
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const PORT_MATCH: &str = "ToneX One";
+/// MIDI port names of the OpenRig firmware: the ToneX One, and the TONEX Pedal port ("ToneX Pedal").
+pub const PORT_MATCHES: [&str; 2] = ["ToneX One", "ToneX Pedal"];
+
+/// Whether a MIDI port name belongs to a pedal running the OpenRig firmware.
+pub fn is_pedal_port(name: &str) -> bool {
+    PORT_MATCHES.iter().any(|m| name.contains(m))
+}
 pub const NUM_SLOTS: usize = 16;
 pub const A2LITE_WEIGHT_COUNT: usize = 1871;
 /// The app's own MIDI client names for the pedal connection (ALSA lists them as ports too).
@@ -1235,15 +1241,15 @@ impl TonexMidi {
         let in_port = midi_in
             .ports()
             .into_iter()
-            .find(|p| midi_in.port_name(p).is_ok_and(|n| n.contains(PORT_MATCH)))
+            .find(|p| midi_in.port_name(p).is_ok_and(|n| is_pedal_port(&n)))
             .ok_or_else(|| anyhow!("ToneX One NAM A2-Lite MIDI input not found"))?;
-        let port_name = midi_in.port_name(&in_port).unwrap_or_else(|_| PORT_MATCH.to_string());
+        let port_name = midi_in.port_name(&in_port).unwrap_or_else(|_| PORT_MATCHES[0].to_string());
 
         let midi_out = MidiOutput::new(MIDI_OUT_CLIENT)?;
         let out_port = midi_out
             .ports()
             .into_iter()
-            .find(|p| midi_out.port_name(p).is_ok_and(|n| n.contains(PORT_MATCH)))
+            .find(|p| midi_out.port_name(p).is_ok_and(|n| is_pedal_port(&n)))
             .ok_or_else(|| anyhow!("ToneX One NAM A2-Lite MIDI output not found"))?;
 
         let (tx, rx) = channel();

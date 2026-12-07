@@ -259,9 +259,9 @@ impl RigAudioProfile {
     pub fn tonex_one() -> Self {
         Self {
             rig_name: "ToneX One".into(),
-            capture_needles: vec!["ToneX One".into()],
-            playback_needles: vec!["ToneX One".into()],
-            exclude_from_pc_pickers: vec!["ToneX One".into()],
+            capture_needles: vec!["ToneX One".into(), "ToneX Pedal".into()],
+            playback_needles: vec!["ToneX One".into(), "ToneX Pedal".into()],
+            exclude_from_pc_pickers: vec!["ToneX One".into(), "ToneX Pedal".into()],
         }
     }
 
