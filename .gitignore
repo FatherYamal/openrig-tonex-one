@@ -8,3 +8,7 @@ tone3000.key
 *.map
 .DS_Store
 Thumbs.db
+
+# TONEX Pedal port: fetched third-party sources and build output
+tonex-one/nam-a2/deps/
+tonex-one/nam-a2/fw/build_pedal/

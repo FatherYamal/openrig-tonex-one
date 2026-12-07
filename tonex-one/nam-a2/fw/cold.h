@@ -29,9 +29,17 @@
 /* Not `.text*` / `.rodata*`: the OCRAM catch-all in link_fw.ld would grab those
  * before the SDRAM output section. long_call: a Thumb BL cannot reach SDRAM
  * from OCRAM. Callers that see this use movw/movt/blx. */
+#ifdef OPENRIG_NO_COLD
+/* Boards without a verified SDRAM bring-up (TONEX Pedal port): cold code stays in OCRAM and
+ * cold_code_ready() is always 1 (board_pedal.c). */
+#define COLD_TEXT   __attribute__((noinline))
+#define COLD_RODATA
+#define COLD_CALL
+#else
 #define COLD_TEXT   __attribute__((section(".coldtext"), noinline, long_call))
 #define COLD_RODATA __attribute__((section(".coldrodata")))
 #define COLD_CALL   __attribute__((long_call))
+#endif
 
 /* Linker symbols. __cold_start / __cold_end are the SDRAM VMA. __cold_lma is
  * the OCRAM load address of the same bytes. */
