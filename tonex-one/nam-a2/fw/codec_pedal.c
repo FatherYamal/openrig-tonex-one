@@ -18,7 +18,8 @@
  *   - G = sum(L*R)/sum(L*L) by least squares over samples with |R| < -3 dBFS and |L| > -36 dBFS, integer
  *     math. Calibration ends once >= 3 s have passed and >= 24000 samples qualified (the guitar has been
  *     played); until then G = 10.5. Measured: G = 10.949, seam error -34 dB re signal, no step, no lag.
- *   - The result is in R scale: 1.0 = R full scale, up to ~G (~3.6 measured, +11 dBFS) when R would clip.
+ *   - dg_frame() works in R scale (1.0 = R full scale, up to ~G when R would clip); codec_read_48 rescales
+ *     it by PEDAL_FS_REF so that 1.0 = L (low-gain) full scale, the hardware clip point.
  *     Both out_l and out_r carry the merged mono signal (dsp.c averages them).
  */
 #include "codec.h"
@@ -438,8 +439,16 @@ static const float ADC_STEP_LIN[6] = { 0.50118723f, 0.70794578f, 1.0f, 1.4125375
 static volatile float g_adc_step_lin = 1.0f;
 void codec_set_adc_gain_step(uint8_t step) { g_adc_step_lin = ADC_STEP_LIN[step > 5u ? 5u : step]; }
 
+/* Input reference level. dg_frame() returns the merged signal in units of the HIGH-gain channel (R), which
+ * clips ~20.8 dB below the LOW-gain channel (L): hard strumming measured +13 dBFS on that scale (2026-12-08,
+ * bypass, USB return). The DSP chain (NAM level, gate thresholds) is tuned for the One, where 1.0 is the
+ * point the ADC clips. So 1.0 is put at the Pedal's real clip point, the low-gain channel's full scale:
+ * divide by the nominal gain ratio of the two paths (10.95 = +20.8 dB). Hard strumming then peaks near
+ * -8 dBFS; the editor's input trim (+-15 dB) works around that. */
+#define PEDAL_FS_REF (1.0f / 10.95f)
+
 void codec_read_48(float out_l[48], float out_r[48]) {
-    const float SCALE = g_adc_step_lin * (1.0f / 8388608.0f);   /* 24-bit R full scale -> 1.0, x preamp step */
+    const float SCALE = g_adc_step_lin * (PEDAL_FS_REF / 8388608.0f);   /* low-gain full scale -> 1.0, x preamp step */
     if (dg_recal) { dg_recal = 0u; dg_reset(); }
     uint32_t avail = g_hw_rx_wr - g_hw_rx_rd;
     if (avail > 144u) g_hw_rx_rd = g_hw_rx_wr - 48u;
