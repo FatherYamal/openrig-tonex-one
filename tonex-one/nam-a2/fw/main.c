@@ -1141,6 +1141,13 @@ COLD_TEXT static void handle_sysex(const uint8_t *buf, int len) {
     int plen = len - 6; /* payload bytes between cmd and F7 */
     const uint8_t *p = &buf[5];
 
+#ifdef OPENRIG_BOARD_PEDAL
+    /* TONEX Pedal (RAM boot only): no codec register pokes (0x04 would hit the PCM1863), no GPIO_PROBE
+     * (0x05 drives arbitrary pads), and no flash at all (0x40-0x4A). pedal_stubs.c also fails every
+     * qspi_* call, so saving paths (0x20, autosave) give up before touching FlexSPI. */
+    if (cmd == 0x04u || cmd == 0x05u || (cmd >= 0x40u && cmd <= 0x4Au)) return;
+#endif
+
     if (cmd == 0x01u) { /* PING / INFO */
         autosave_host_ping(); /* the OpenRig app is connected: it owns saving */
         send_ping_reply();
@@ -1676,6 +1683,7 @@ COLD_TEXT static void handle_sysex(const uint8_t *buf, int len) {
             uint8_t nak[7] = { 0xF0, 0x7D, 0x4E, 0x32, 0x63, (uint8_t)(p[0] & 0x0Fu), 0xF7 };
             usb_midi_send_sysex(nak, sizeof(nak));
         }
+#ifndef OPENRIG_BOARD_PEDAL /* flash commands 0x4A, 0x40-0x49 and GPIO_PROBE 0x05: not in the Pedal build */
     } else if (cmd == 0x4Au) { /* FW_INSTALLED_MATCH: reply 0x6F <0 same | 1 different | 2 none | 3 unreadable> */
         if (!g_fwcmp.active) fw_compare_start();
     } else if (cmd == 0x40u) { /* FLASH_RO_INFO: init FlexSPI1 + return JEDEC ID, size & openrig_installed */
@@ -2045,6 +2053,7 @@ COLD_TEXT static void handle_sysex(const uint8_t *buf, int len) {
         uint8_t readback = (*dr & mask) ? 1u : 0u;
         uint8_t ack[10] = { 0xF0, 0x7D, 0x4E, 0x32, 0x45, grp, pin_idx, val, readback, 0xF7 };
         usb_midi_send_sysex(ack, sizeof(ack));
+#endif /* !OPENRIG_BOARD_PEDAL */
     } else if (cmd == 0x06u && plen >= 1) { /* LED_SET: <color_idx> [duration_hi7 duration_lo7]
          * color_idx 0-6 sets all LEDs to palette color. 7 = release override (back to normal).
          * duration: 0 = hold until released, >0 = auto-release after N×10ms */

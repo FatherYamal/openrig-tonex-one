@@ -14,6 +14,7 @@
 #include "codec_pedal.h"
 #include "usb_dev.h"
 #include "dsp.h"
+#include "sdram.h"
 
 extern uint32_t __itcm_start, __itcm_end, __itcm_lma;
 extern uint32_t __data_start, __data_end, __data_lma;
@@ -135,6 +136,7 @@ void fw_main(void) {
     board_init_io();
     st[ST_STAGE] = 2u;
 
+    (void)sdram_init();          /* copies the cold code into low OCRAM (board_pedal.c); before dsp_init */
     dsp_init();
     st[ST_STAGE] = 3u;
     st[ST_SLOT_MASK] = dsp_valid_slot_mask();

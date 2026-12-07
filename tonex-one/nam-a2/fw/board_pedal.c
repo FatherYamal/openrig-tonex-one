@@ -6,8 +6,8 @@
  * GPIO_B0_14, which is now the codec's LRCK, so it is not read either.
  *
  * SDRAM (W9825G6KH on SEMC) is not brought up: its pins are not verified on the Pedal. The SDRAM
- * API reports "down" (features that need it stay off) and cold code is linked into OCRAM
- * (OPENRIG_NO_COLD), so cold_code_ready() is 1.
+ * API reports "down" (features that need it stay off); the One's SDRAM cold-code window is moved to
+ * low OCRAM instead (see sdram_init below).
  *
  * Faults: no LEDs to show a colour, so the handlers record the fault in OCRAM (PEDAL_FAULT_*) and
  * hand the chip back to the ROM serial downloader, where the host can read the record with SDP.
@@ -69,9 +69,19 @@ void board_delay_ms(uint32_t ms) {
     PIT_TCTRL0 = 0;
 }
 
+/* Early vector table: until codec_init() installs its own, a fault would land in the ROM's handlers
+ * and leave no trace. Same handlers as codec_pedal.c uses. */
+static uint32_t g_early_vtor[176] __attribute__((section(".dtcm"), aligned(1024)));
+
 /* Normal (not fast) GPIO for GPIO1-4, as on the One; no pad is touched. */
 void board_init_io(void) {
     IOMUXC_GPR_GPR26 = 0; IOMUXC_GPR_GPR27 = 0; IOMUXC_GPR_GPR28 = 0; IOMUXC_GPR_GPR29 = 0;
+    g_early_vtor[0] = 0x2005FF00u;
+    for (int i = 1; i < 176; i++) g_early_vtor[i] = (uint32_t)board_unexpected_isr;
+    for (int i = 2; i <= 6; i++) g_early_vtor[i] = (uint32_t)board_fault_isr;
+    SCB_SHCSR |= (7u << 16);                            /* MemManage/Bus/Usage faults as their own vectors */
+    *(volatile uint32_t *)0xE000ED08u = (uint32_t)g_early_vtor;
+    __asm__ volatile("dsb\nisb" ::: "memory");
 }
 
 /* No LEDs on the master MCU */
@@ -116,38 +126,75 @@ static void board_rom_boot(uint32_t arg) {
 void board_reboot_to_sdp(void) { board_rom_boot(0xEB110000u); }
 void board_reboot_to_flash(void) { board_rom_boot(0xEB000000u); }
 
-/* Fault record in OCRAM, below the NAM blob and above the IR pool: magic, kind, IPSR, CFSR, HFSR, BFAR,
- * then the stacked PC and LR of the faulting context. Read it over SDP after the pedal re-enumerates. */
+/* Fault record in OCRAM, below the NAM blob and above the IR pool (read it over SDP after the pedal
+ * re-enumerates): magic, kind (1 fault, 2 unexpected IRQ), IPSR, CFSR, HFSR, BFAR, stacked PC, stacked LR. */
 #define PEDAL_FAULT_ADDR  0x2027C800u
 #define PEDAL_FAULT_MAGIC 0x544C4650u   /* "PFLT" */
 
-static void fault_record(uint32_t kind) {
+__attribute__((used, noreturn)) void pedal_fault_c(const uint32_t *frame, uint32_t kind) {
     volatile uint32_t *f = (volatile uint32_t *)PEDAL_FAULT_ADDR;
-    uint32_t ipsr, sp;
+    uint32_t ipsr;
     __asm__ volatile("mrs %0, ipsr" : "=r"(ipsr));
-    __asm__ volatile("mrs %0, msp" : "=r"(sp));
     f[1] = kind;
     f[2] = ipsr;
     f[3] = *(volatile uint32_t *)0xE000ED28u;           /* CFSR */
     f[4] = *(volatile uint32_t *)0xE000ED2Cu;           /* HFSR */
     f[5] = *(volatile uint32_t *)0xE000ED38u;           /* BFAR */
-    f[6] = sp;
+    f[6] = frame[6];                                    /* stacked PC */
+    f[7] = frame[5];                                    /* stacked LR */
     f[0] = PEDAL_FAULT_MAGIC;
+    board_reboot_to_sdp();
+    for (;;) {}
 }
 
-void board_fault_isr(void)      { __asm__ volatile("cpsid i" ::: "memory"); fault_record(1u); board_reboot_to_sdp(); }
-void board_unexpected_isr(void) { __asm__ volatile("cpsid i" ::: "memory"); fault_record(2u); board_reboot_to_sdp(); }
+/* Naked: pass the exception frame (MSP or PSP) before any prologue touches the stack. */
+__attribute__((naked)) void board_fault_isr(void) {
+    __asm__ volatile("cpsid i\n tst lr, #4\n ite eq\n mrseq r0, msp\n mrsne r0, psp\n movs r1, #1\n b pedal_fault_c\n");
+}
+__attribute__((naked)) void board_unexpected_isr(void) {
+    __asm__ volatile("cpsid i\n tst lr, #4\n ite eq\n mrseq r0, msp\n mrsne r0, psp\n movs r1, #2\n b pedal_fault_c\n");
+}
 
-/* ---- SDRAM down, cold code in OCRAM ---- */
-int sdram_init(void) { return 0; }
+/* ---- No SDRAM; the cold window lives in the free top of ITCM ----
+ * The Pedal linker script (build_pedal.py) moves the One's SDRAM cold window (.text.cold) to ITCM
+ * 0x00014000..0x0001FFFF, above .itcm + .noinit_itcm (the build checks they do not overlap). Low OCRAM
+ * 0x20200000.. is not free: fx.c keeps its delay / reverb pool there and clears it in dsp_init.
+ * The host parks the blob at COLD_STAGING_ADDR (inside the capture pool) and sets COLD_PRELOAD_FLAG_ADDR
+ * last, exactly as for the One; sdram_init() copies it up before dsp_init() fills the pool. TCM is not
+ * cached and is executable, so no cache maintenance or MPU region is needed.
+ * sdram_ok() stays 0, so SDRAM-only features (looper, freeze, long delays) stay off. */
+#define COLD_WIN_BASE 0x00014000u
+#define COLD_WIN_SIZE 0x0000C000u
+static int g_cold;
+
+__attribute__((noinline))
+static void cold_copy_words(volatile uint32_t *dst, const volatile uint32_t *src, uint32_t words) {
+    for (uint32_t i = 0; i < words; i++) dst[i] = src[i];
+}
+
+int sdram_init(void) {
+    g_cold = 0;
+    volatile uint32_t *flag = (volatile uint32_t *)COLD_PRELOAD_FLAG_ADDR;
+    if (*flag != COLD_MAGIC) return 0;
+    *flag = 0u;
+    if ((uint32_t)(uintptr_t)&__cold_start != COLD_WIN_BASE) return 0;   /* linked for another window */
+    uint32_t words = (uint32_t)(&__cold_end - &__cold_start);
+    if (words == 0u || words > COLD_WIN_SIZE / 4u || words > COLD_STAGING_MAX / 4u) return 0;
+    volatile uint32_t *dst = (volatile uint32_t *)COLD_WIN_BASE;
+    const volatile uint32_t *src = (const volatile uint32_t *)COLD_STAGING_ADDR;
+    if (src[0] != COLD_MAGIC) return 0;
+    cold_copy_words(dst, src, words);
+    __asm__ volatile("dsb\nisb" ::: "memory");
+    if (dst[0] == COLD_MAGIC && dst[words - 1u] == src[words - 1u]) g_cold = 1;
+    return 0;                                               /* SDRAM itself: not available */
+}
 int sdram_ok(void) { return 0; }
 void *sdram_alloc(size_t bytes) { (void)bytes; return (void *)0; }
 size_t sdram_bytes_free(void) { return 0; }
 uint32_t sdram_march(uint32_t offset, uint32_t nbytes) { (void)offset; (void)nbytes; return 0xFFFFFFFFu; }
-int cold_code_ready(void) { return 1; }
-uint32_t cold_ping_token(void) {
-    uint32_t pc;
-    __asm__ volatile("mov %0, pc" : "=r"(pc));
-    return pc;
+int cold_code_ready(void) { return g_cold; }
+int cold_exec_ping(uint32_t *token_out) {
+    if (!g_cold || !token_out) return 0;
+    *token_out = cold_ping_token();
+    return 1;
 }
-int cold_exec_ping(uint32_t *token_out) { if (token_out) *token_out = cold_ping_token(); return 2; }

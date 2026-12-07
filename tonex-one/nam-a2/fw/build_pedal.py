@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """TONEX Pedal port, step 1: build the OpenRig DSP firmware for the Pedal and boot it into RAM over SDP.
 
-No flash access anywhere (no qspi_ro / autosave in the image, SDP WRITE_FILE to OCRAM only).
+No flash access anywhere: qspi_ro is replaced by pedal_stubs.c, main.c's flash commands are compiled out
+(OPENRIG_BOARD_PEDAL), and SDP only writes OCRAM 0x2022xxxx-0x2027xxxx. The One's SDRAM "cold" code window
+is linked at ITCM 0x14000 (free top of ITCM; board_pedal.c copies it there at boot).
 Toolchain: arm-none-eabi-gcc on PATH (Homebrew; no newlib needed, see pedal_sysinc/).
 
   python3 build_pedal.py --build-only
   python3 build_pedal.py            # build, then boot (pedal must be in SDP mode: B held while 9 V goes on)
+  python3 build_pedal.py --minimal  # audio path only (main_pedal.c), see --status
   python3 build_pedal.py --status   # read the status / fault blocks over SDP (pedal back in SDP mode)
 """
 import os, struct, subprocess, sys, time
@@ -22,20 +25,29 @@ FMAXF_H   = os.path.join(ROOT_DIR, "bench", "inline_fmaxf.h")
 LINK_LD   = os.path.join(SCRIPT_DIR, "link_fw.ld")
 OCRAM_IMAGE_MAX = 0x21800
 STATUS_ADDR, FAULT_ADDR = 0x2027C900, 0x2027C800
+# Must match cold.h / board_pedal.c
+COLD_WIN_BASE, COLD_WIN_SIZE = 0x00014000, 0xC000
+COLD_STAGING_ADDR, COLD_STAGING_MAX = 0x20260000, 0x2027D000 - 0x20260000
+COLD_PRELOAD_FLAG_ADDR, COLD_MAGIC = 0x2027C020, 0x444C4F43
 
 COMMON_FLAGS = [
     "-mcpu=cortex-m7", "-mthumb", "-mfpu=fpv5-sp-d16", "-mfloat-abi=hard",
     "-ffreestanding", "-fno-builtin", "-fno-tree-loop-distribute-patterns",
-    "-DNAM_A2LITE_MAX_BUFFER_SIZE=48", "-DOPENRIG_NO_COLD", "-DOPENRIG_BOARD_PEDAL",
+    "-DNAM_A2LITE_MAX_BUFFER_SIZE=48", "-DOPENRIG_BOARD_PEDAL",
     "-isystem", os.path.join(SCRIPT_DIR, "pedal_sysinc"),
     "-Wall", "-Wextra", "-ffunction-sections",
 ]
 
 D = lambda n: os.path.join(SCRIPT_DIR, n)
 ENG = os.path.join(ROOT_DIR, "deps", "tone3000-embedded")
+# Full build: the One's main.c (editor SysEx, presets, MIDI map) with pedal_stubs.c standing in for the
+# flash / UI / USB-host modules. --minimal: main_pedal.c (audio path + REBOOT_TO_SDP only, SDP status block).
+MAIN_FULL = [("main.c", D("main.c"), ["-Os"]), ("pedal_stubs.c", D("pedal_stubs.c"), ["-Os"]),
+             ("autosave.c", D("autosave.c"), ["-Os"])]
+MAIN_MIN = [("main_pedal.c", D("main_pedal.c"), ["-Os"]), ("pedal_stubs.c", D("pedal_stubs.c"), ["-Os"])]
 SOURCES = [
-    ("main_pedal.c",  D("main_pedal.c"),  ["-Os"]),
     ("board_pedal.c", D("board_pedal.c"), ["-Os"]),
+    ("cold_stub.c",   D("cold_stub.c"),   ["-Os"]),
     ("codec_pedal.c", D("codec_pedal.c"), ["-O2"]),
     ("usb_dev.c",     D("usb_dev.c"),     ["-Os"]),
     ("fx.c",          D("fx.c"),          ["-O3", "-ffast-math"]),
@@ -70,7 +82,7 @@ def build():
     os.makedirs(build_dir, exist_ok=True)
     bb.gen_nam_loader_table(build_dir)
     objs = []
-    for name, src, extra in SOURCES:
+    for name, src, extra in (MAIN_MIN if "--minimal" in sys.argv else MAIN_FULL) + SOURCES:
         obj = os.path.join(build_dir, name.replace(".c", ".o"))
         inc = ["-I", build_dir] if name == "nam_loader.c" else []
         print(f"CC {name}")
@@ -78,26 +90,35 @@ def build():
         objs.append(obj)
     elf = os.path.join(build_dir, "openrig_pedal.elf")
     bin_path = os.path.join(build_dir, "openrig_pedal.bin")
-    # Pedal linker script: link_fw.ld with namb_reader in OCRAM instead of the SDRAM cold window
-    # (no SDRAM on this build), so nothing may land in .text.cold except its magic word.
+    # Pedal linker script: link_fw.ld with the cold window moved from SDRAM to low OCRAM.
     ld = open(LINK_LD).read()
-    ld = ld.replace(" *namb_reader.o)", ")").replace("    *namb_reader.o(.text* .rodata*)\n", "")
-    if "namb_reader" in ld:
+    old = "SDRAM (rwx) : ORIGIN = 0x80000000, LENGTH = 0x10000"
+    if old not in ld:
         raise SystemExit("link_fw.ld changed shape: update the Pedal linker-script patch")
+    ld = ld.replace(old, f"SDRAM (rwx) : ORIGIN = 0x{COLD_WIN_BASE:08X}, LENGTH = 0x{COLD_WIN_SIZE:X}")
     pedal_ld = os.path.join(build_dir, "link_pedal.ld")
     open(pedal_ld, "w").write(ld)
     print("LD openrig_pedal.elf")
     run([GCC] + COMMON_FLAGS + ["-nostdlib", "-Wl,--gc-sections", "-T", pedal_ld] + objs + ["-o", elf])
-    cold = [l for l in subprocess.run(["arm-none-eabi-nm", elf], capture_output=True, text=True).stdout.splitlines()
-            if l.startswith("8000") and not l.endswith(("__cold_start", "__cold_end"))]
-    if cold:
-        raise SystemExit("code landed in the SDRAM cold window:\n" + "\n".join(cold))
     syms = subprocess.run(["arm-none-eabi-nm", elf], capture_output=True, text=True).stdout.split()
     if "_start" not in syms or syms[syms.index("_start") - 2] != f"{BASE_ADDR + 0x40:08x}":
         raise SystemExit("_start is not at BASE + 0x40 (the IVT entry)")
+    if syms[syms.index("__cold_start") - 2] != f"{COLD_WIN_BASE:08x}":
+        raise SystemExit("cold window is not at the ITCM base")
+    hdr = subprocess.run(["arm-none-eabi-objdump", "-h", elf], capture_output=True, text=True).stdout.split()
+    for sec in (".itcm", ".noinit_itcm"):                 # the cold window must sit above both
+        i = hdr.index(sec)
+        if int(hdr[i + 2], 16) + int(hdr[i + 1], 16) > COLD_WIN_BASE:
+            raise SystemExit(f"{sec} reaches into the ITCM cold window")
+    cold_path = bin_path.replace(".bin", ".cold.bin")
     run([OBJCOPY, "-O", "binary", "--remove-section=.text.cold", elf, bin_path])
+    run([OBJCOPY, "-O", "binary", "--only-section=.text.cold", elf, cold_path])
     run([SIZE, "-A", elf])
-    print(f"OCRAM image {os.path.getsize(bin_path)} bytes (max {OCRAM_IMAGE_MAX - 0x40})")
+    cold_len = os.path.getsize(cold_path)
+    print(f"OCRAM image {os.path.getsize(bin_path)} bytes (max {OCRAM_IMAGE_MAX - 0x40}), "
+          f"cold {cold_len} bytes (max {min(COLD_WIN_SIZE, COLD_STAGING_MAX)})")
+    if cold_len > min(COLD_WIN_SIZE, COLD_STAGING_MAX):
+        raise SystemExit("cold blob too big")
     return bin_path
 
 
@@ -123,9 +144,14 @@ def boot(bin_path):
     print(f"SDP: HAB 0x{hab:08X}, status 0x{stat:08X}")
     s.write32(FAULT_ADDR, 0)
     s.write32(STATUS_ADDR, 0)
+    cold = open(bin_path.replace(".bin", ".cold.bin"), "rb").read()
+    assert cold[:4] == struct.pack("<I", COLD_MAGIC) and len(cold) <= COLD_STAGING_MAX
+    s.write32(COLD_PRELOAD_FLAG_ADDR, 0)
+    s.write_file(COLD_STAGING_ADDR, cold + bytes(-len(cold) % 4))
     s.write_file(NAMB_ADDR, namb)
     s.write_file(BASE_ADDR, img)
-    print(f"uploaded a2lite.namb ({len(namb)} B) and firmware ({len(img)} B) to OCRAM; jumping")
+    s.write32(COLD_PRELOAD_FLAG_ADDR, COLD_MAGIC)       # last, as build_and_boot.py does
+    print(f"uploaded cold ({len(cold)} B), a2lite.namb ({len(namb)} B) and firmware ({len(img)} B) to OCRAM; jumping")
     s.jump(BASE_ADDR)
     s.close()
 
@@ -140,7 +166,7 @@ def status():
     if f[0] == 0x544C4650:
         kind = {1: "CPU fault", 2: "unexpected IRQ"}.get(f[1], f[1])
         print(f"FAULT: {kind}, IPSR {f[2]} (IRQ {f[2] - 16 if f[2] >= 16 else '-'}), CFSR 0x{f[3]:08X}, "
-              f"HFSR 0x{f[4]:08X}, BFAR 0x{f[5]:08X}, MSP 0x{f[6]:08X}")
+              f"HFSR 0x{f[4]:08X}, BFAR 0x{f[5]:08X}, PC 0x{f[6]:08X}, LR 0x{f[7]:08X}")
     else:
         print("no fault record")
     if st[0] != 0x31445050:
