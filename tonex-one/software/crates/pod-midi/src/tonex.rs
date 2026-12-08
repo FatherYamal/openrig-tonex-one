@@ -25,7 +25,8 @@ pub fn is_pedal_port(name: &str) -> bool {
 /// are compiled out, and the One's flash layout does not fit the Pedal), so the app never sends it
 /// flash commands and never offers the One's firmware install / restore for it.
 pub fn is_tonex_pedal_port(name: &str) -> bool {
-    name.contains(PORT_MATCHES[1])
+    // macOS can keep the name an earlier Pedal build used, "ToneX One (Pedal)", for the same device.
+    name.contains(PORT_MATCHES[1]) || name.contains("(Pedal)")
 }
 
 /// `Err` for a flash write to the port `name` when it is the TONEX Pedal port.
@@ -3173,7 +3174,7 @@ mod tests {
     #[test]
     fn pedal_port_is_recognised_and_flash_writes_refused() {
         // CoreMIDI / WinMM / ALSA spellings of the OpenRig Pedal port.
-        for n in ["ToneX Pedal", "ToneX Pedal MIDI", "ToneX Pedal:ToneX Pedal MIDI 1 32:0"] {
+        for n in ["ToneX Pedal", "ToneX Pedal MIDI", "ToneX Pedal:ToneX Pedal MIDI 1 32:0", "ToneX One (Pedal)"] {
             assert!(is_pedal_port(n), "{n}");
             assert!(is_tonex_pedal_port(n), "{n}");
             let e = check_flash_write_allowed(n).unwrap_err().to_string();
