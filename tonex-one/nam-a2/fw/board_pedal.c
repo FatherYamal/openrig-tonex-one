@@ -2,7 +2,7 @@
  *
  * Drives NO pins: the One's board.c LED/UI pins are wrong on the Pedal (B0_04/B0_05 are the Pedal's
  * PCM1863 I2C, for one). The Pedal's footswitches A/C, knobs, display and LEDs sit behind the front
- * board's RT1011, so there is nothing to read here yet; footswitch B is wired to BOOT_MODE0 and to
+ * board's RT1011 (except the blue light above B: GPIO_EMC_41, see board_led_*), so there is nothing to read here yet; footswitch B is wired to BOOT_MODE0 and to
  * GPIO_B0_14, which is now the codec's LRCK, so it is not read either.
  *
  * SDRAM (W9825G6KH on SEMC) is not brought up: its pins are not verified on the Pedal. The SDRAM
@@ -17,6 +17,8 @@
 #include "sdram.h"
 #include "cold.h"
 #include "../deps/imxrt.h"
+
+#define PEDAL_LED_BIT (1u << 27)   /* GPIO_EMC_41 = GPIO3_IO27: blue LED above footswitch B */
 
 static void disable_watchdogs(void) {
     if (WDOG1_WCR & WDOG_WCR_WDE) WDOG1_WCR &= ~WDOG_WCR_WDE;
@@ -73,9 +75,13 @@ void board_delay_ms(uint32_t ms) {
  * and leave no trace. Same handlers as codec_pedal.c uses. */
 static uint32_t g_early_vtor[176] __attribute__((section(".dtcm"), aligned(1024)));
 
-/* Normal (not fast) GPIO for GPIO1-4, as on the One; no pad is touched. */
+/* Normal (not fast) GPIO for GPIO1-4, as on the One. The only pad set up here is the B LED (EMC_41). */
 void board_init_io(void) {
     IOMUXC_GPR_GPR26 = 0; IOMUXC_GPR_GPR27 = 0; IOMUXC_GPR_GPR28 = 0; IOMUXC_GPR_GPR29 = 0;
+    GPIO3_DR_CLEAR = PEDAL_LED_BIT;
+    IOMUXC_SW_PAD_CTL_PAD_GPIO_EMC_41 = (4u << 3);      /* DSE 4, like the One's LED pads */
+    IOMUXC_SW_MUX_CTL_PAD_GPIO_EMC_41 = 5u;             /* ALT5 = GPIO3_IO27 */
+    GPIO3_GDIR |= PEDAL_LED_BIT;
     g_early_vtor[0] = 0x2005FF00u;
     for (int i = 1; i < 176; i++) g_early_vtor[i] = (uint32_t)board_unexpected_isr;
     for (int i = 2; i <= 6; i++) g_early_vtor[i] = (uint32_t)board_fault_isr;
@@ -84,11 +90,32 @@ void board_init_io(void) {
     __asm__ volatile("dsb\nisb" ::: "memory");
 }
 
-/* No LEDs on the master MCU */
-void board_led_set(int led, int r, int g, int b) { (void)led; (void)r; (void)g; (void)b; }
-void board_led_set_rgb15(int led, uint8_t r, uint8_t g, uint8_t b) { (void)led; (void)r; (void)g; (void)b; }
-void board_led_color_idx(int led, uint8_t color_idx) { (void)led; (void)color_idx; }
-void board_led_pwm_tick(void) {}
+/* The one LED the master drives: the blue light above footswitch B on GPIO_EMC_41 (GPIO3_IO27),
+ * HIGH = on, external pull-down (found 2026-12-08, probe/rtstep.py). All other LEDs sit behind the
+ * RT1011. It stands in for the One's ALT LED: its blue channel, with the One's 6-bit software PWM. */
+static uint8_t g_led_blue;   /* 0..63 */
+
+void board_led_set_rgb15(int led, uint8_t r, uint8_t g, uint8_t b) {
+    (void)r; (void)g;
+    if (led == LED_ALT) g_led_blue = (b > 63u) ? 63u : b;
+}
+
+void board_led_pwm_tick(void) {
+    uint8_t phase = (uint8_t)((ARM_DWT_CYCCNT >> 12) & 63u);
+    if (phase < g_led_blue || g_led_blue >= 63u) GPIO3_DR_SET = PEDAL_LED_BIT; else GPIO3_DR_CLEAR = PEDAL_LED_BIT;
+}
+
+void board_led_set(int led, int r, int g, int b) {
+    (void)r; (void)g;
+    if (led != LED_ALT) return;
+    g_led_blue = b ? 63u : 0u;
+    if (b) GPIO3_DR_SET = PEDAL_LED_BIT; else GPIO3_DR_CLEAR = PEDAL_LED_BIT;
+}
+
+void board_led_color_idx(int led, uint8_t color_idx) {
+    static const uint8_t BLUE[8] = { 0u, 63u, 0u, 0u, 30u, 34u, 24u, 0u };   /* the One's palette, blue part */
+    board_led_set_rgb15(led, 0u, 0u, BLUE[color_idx & 7u]);
+}
 
 /* Knobs at noon, volume at 3/4, nothing pressed (the controls live behind the RT1011). */
 void board_read_controls(board_controls_t *out) {

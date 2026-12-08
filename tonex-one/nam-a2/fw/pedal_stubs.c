@@ -3,7 +3,8 @@
  * - qspi_ro: no FlexSPI access at all. Every call reports "not ready" / fails, so main.c's persist and
  *   autosave paths stop before any flash access (the Pedal port runs from RAM and must never write flash).
  *   qspi_crc32 is real (main.c uses it for in-RAM checks too).
- * - pedal_ui: the Pedal's knobs/footswitches/LEDs are behind the front board's RT1011; nothing to drive.
+ * - pedal_ui: the Pedal's knobs/footswitches/LEDs are behind the front board's RT1011; only the blue B light
+ *   (GPIO_EMC_41) is the master's, and shows run / bypass / tuner.
  * - usb_role / usb_host: device mode only (no USB-host MIDI controllers on the Pedal port yet).
  */
 #include <stdint.h>
@@ -13,6 +14,7 @@
 #include "usb_dev.h"
 #include "usb_role.h"
 #include "usb_host.h"
+#include "tuner.h"
 
 /* ---- qspi_ro: always "no flash" ---- */
 static const qspi_ro_info_t g_qinfo;   /* all zero: ready = 0, openrig_installed = 0 */
@@ -66,11 +68,24 @@ uint32_t qspi_crc32_update(uint32_t state, const uint8_t *data, uint32_t len) {
 }
 uint32_t qspi_crc32(const uint8_t *data, uint32_t len) { return ~qspi_crc32_update(0xFFFFFFFFu, data, len); }
 
-/* ---- pedal_ui: nothing on the master MCU ---- */
+/* ---- pedal_ui: no controls on the master MCU; only the blue B light (board_pedal.c, as LED_ALT) ----
+ * On = running, effects on. Off = bypass. Blinking = tuner. A flash (knob / CC / editor activity)
+ * shows as a short dark gap. */
+static uint8_t g_flash;
 void pedal_ui_init(const pedal_ui_host_t *host, const board_controls_t *initial_ctrl) { (void)host; (void)initial_ctrl; }
-void pedal_ui_tick(const board_controls_t *cur, uint32_t tick_count, int skip_leds) { (void)cur; (void)tick_count; (void)skip_leds; }
-void pedal_ui_flash_led(int led, uint8_t ticks) { (void)led; (void)ticks; }
-void pedal_ui_flash_all(uint8_t ticks) { (void)ticks; }
+void pedal_ui_tick(const board_controls_t *cur, uint32_t tick_count, int skip_leds) {
+    (void)cur;
+    if (g_flash) g_flash--;
+    if (skip_leds) return;
+    const dsp_state_t *st = dsp_state();
+    uint8_t b;
+    if (g_flash) b = 0u;
+    else if (tuner_state()->active) b = ((tick_count / 25u) & 1u) ? 63u : 0u;
+    else b = st->bypass ? 0u : 63u;
+    board_led_set_rgb15(LED_ALT, 0u, 0u, b);
+}
+void pedal_ui_flash_led(int led, uint8_t ticks) { if (led == LED_ALT && ticks > g_flash) g_flash = ticks; }
+void pedal_ui_flash_all(uint8_t ticks) { if (ticks > g_flash) g_flash = ticks; }
 int pedal_ui_alt_held(void) { return 0; }
 void pedal_ui_mark_alt_learned(void) {}
 
