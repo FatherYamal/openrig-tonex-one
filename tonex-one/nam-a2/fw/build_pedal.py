@@ -215,7 +215,8 @@ def status():
     if f[0] == 0x544C4650:
         if f[1] == 3:
             why = {1: "host did not set the preload flag", 2: "linked for another window", 3: "bad length",
-                   4: "no COLD magic at the staging address", 5: "copy did not verify"}.get(f[6], f[6])
+                   4: "no COLD magic at the staging address", 5: "copy did not verify",
+                   6: "flash boot, but no cold blob at flash 0x28000"}.get(f[6], f[6])
             print(f"FAULT: cold blob missing ({why}); the Pedal build cannot run without it")
             f = None
     if f is None:

@@ -15,6 +15,8 @@ test_sdram.c          the SDRAM boot self-test (pedal_sdram_test.h, run by sdram
 test_sdram_cfg.py     sdram_pedal.c's SEMC settings decoded against the W9825G6KH (32 MB window, geometry,
                       CL, clock, refresh), equal to the One's sdram.c but BR0, and to the Pedal's own boot DCD
                       when the local flash dump is there.
+test_cold_src.c       where the cold blob comes from: RAM boot (preload flag) or flash boot ("FLSH", flash
+                      0x28000), the flash never read without "FLSH".
 test_nosdram_fx.c     delay time curve without SDRAM (40..435 ms) and with it (20..2000 ms), and the app's
                       tempo-sync inverse for the former.
 test_nosdram_freeze.c Audio Freeze is a clean pass-through without SDRAM, and freezes with it.
@@ -43,7 +45,7 @@ FIRMWARE = ["cc", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-func
             # Link only what the test reaches (fx.c calls comp / acoustic code the tests do not build).
             "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections"]
 # Tests that include firmware .c files get the sanitiser build; the header-only Pedal tests stay -Werror.
-HEADER_ONLY = {"test_dualgain.c", "test_sdram.c"}
+HEADER_ONLY = {"test_dualgain.c", "test_sdram.c", "test_cold_src.c"}
 
 
 def app_constants_ok():

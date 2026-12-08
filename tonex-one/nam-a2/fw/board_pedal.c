@@ -187,7 +187,8 @@ __attribute__((naked)) void board_unexpected_isr(void) {
  * 0x00014000..0x0001FFFF, above .itcm + .noinit_itcm (the build checks they do not overlap). Low OCRAM
  * 0x20200000.. is not free: fx.c keeps its delay / reverb pool there and clears it in dsp_init.
  * The host parks the blob at COLD_STAGING_ADDR (inside the capture pool) and sets COLD_PRELOAD_FLAG_ADDR
- * last, exactly as for the One; sdram_init() copies it up before dsp_init() fills the pool. TCM is not
+ * last, exactly as for the One; sdram_init() copies it up before dsp_init() fills the pool. On a flash
+ * boot (boot_stub "FLSH", not installed yet) it copies from flash 0x28000 instead (pedal_cold_src.h). TCM is not
  * cached and is executable, so no cache maintenance or MPU region is needed.
  * SDRAM itself comes up after the copy only in an OPENRIG_PEDAL_SDRAM build (pedal_sdram_up, data
  * only); otherwise sdram_ok() stays 0, so SDRAM-only features (looper, freeze, long delays) stay off. */
@@ -207,16 +208,22 @@ __attribute__((noreturn)) static void cold_missing(uint32_t why) {
     pedal_fault_c(frame, 3u);
 }
 
+#define PEDAL_COLD_FLASH_WORD0() (*(const volatile uint32_t *)COLD_FLASH_AHB_ADDR)
+#include "pedal_cold_src.h"
+
 int sdram_init(void) {
     g_cold = 0;
     volatile uint32_t *flag = (volatile uint32_t *)COLD_PRELOAD_FLAG_ADDR;
-    if (*flag != COLD_MAGIC) cold_missing(1u);           /* host did not park the blob */
+    uint32_t why = 0u;
+    uint32_t from = pedal_cold_source(*flag, *(volatile uint32_t *)COLD_FLASH_BOOT_FLAG, &why);
+    if (!from) cold_missing(why);                       /* 1: no blob parked, 6: flash slot empty */
     *flag = 0u;
     if ((uint32_t)(uintptr_t)&__cold_start != COLD_WIN_BASE) cold_missing(2u);   /* linked for another window */
     uint32_t words = (uint32_t)(&__cold_end - &__cold_start);
-    if (words == 0u || words > COLD_WIN_SIZE / 4u || words > COLD_STAGING_MAX / 4u) cold_missing(3u);
+    if (words == 0u || words > COLD_WIN_SIZE / 4u || words > pedal_cold_source_max(from) / 4u) cold_missing(3u);
     volatile uint32_t *dst = (volatile uint32_t *)COLD_WIN_BASE;
-    const volatile uint32_t *src = (const volatile uint32_t *)COLD_STAGING_ADDR;
+    const volatile uint32_t *src = (const volatile uint32_t *)(from == COLD_SRC_FLASH ? COLD_FLASH_AHB_ADDR
+                                                                                      : COLD_STAGING_ADDR);
     if (src[0] != COLD_MAGIC) cold_missing(4u);
     cold_copy_words(dst, src, words);
     __asm__ volatile("dsb\nisb" ::: "memory");
