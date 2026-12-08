@@ -20,6 +20,8 @@ test_cold_src.c       where the cold blob comes from: RAM boot (preload flag) or
 test_nosdram_fx.c     delay time curve without SDRAM (40..435 ms) and with it (20..2000 ms), and the app's
                       tempo-sync inverse for the former.
 test_nosdram_freeze.c Audio Freeze is a clean pass-through without SDRAM, and freezes with it.
+test_onoff_ramp.c     Delay / Reverb input ramps over 5 ms when the block goes off or on (Trails on, Bypass):
+                      no step comes back in the echoes (OPENRIG_CLICKLESS_BLOCKS, Pedal build only).
 test_looper_32mb.c    looper memory on the Pedal's 32 MB after the other SDRAM users; not ready without SDRAM.
 app constants         the app's no-SDRAM delay curve (app/src/tonex.rs) still matches fx.c.
 pedal_cold.py         the cold-window call-graph check, run on the last build_pedal/openrig_pedal.elf

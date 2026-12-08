@@ -155,6 +155,9 @@ typedef struct {
     float    hp_l, hp_r;     /* Wet Low Cut 1-pole HPF state */
     float    hc_l, hc_r;     /* Wet High Cut 1-pole LPF state */
     float    mix_slew, fb_slew;
+#ifdef OPENRIG_CLICKLESS_BLOCKS
+    float    in_slew;        /* input into the line, 0..1: ramps over 5 ms when input_en turns */
+#endif
     uint32_t drain_blocks;
     uint32_t trails_age;
     uint32_t dirty;          /* ring samples [0, dirty) may hold old echoes; the rest is silent */
@@ -174,6 +177,9 @@ typedef struct {
     float         hp_l, hp_r;  /* Wet Low Cut 1-pole HPF state */
     float         hc_l, hc_r;  /* Wet High Cut 1-pole LPF state */
     float         mix_slew;
+#ifdef OPENRIG_CLICKLESS_BLOCKS
+    float         in_slew;     /* input into the tank, 0..1: ramps over 5 ms when input_en turns */
+#endif
     uint32_t      drain_blocks;
     uint32_t      trails_age;
     uint8_t       clear_req;
@@ -1846,6 +1852,17 @@ void fx_delay_request_clear(int inst) {
     g_dly[inst & (FX_TIME_INSTANCES - 1)].clear_req = 1u;
 }
 
+#ifdef OPENRIG_CLICKLESS_BLOCKS
+#include "sw_fade.h"
+/* Delay / Reverb input on-off ramp, 5 ms at 48 kHz (FX_TIME_IN_RAMP in fx.h), heard through
+ * sw_fade_shape (no corner at either end). */
+static inline float time_in_ramp(float v, float tgt) {
+    if (v < tgt) { v += FX_TIME_IN_RAMP; return (v > tgt) ? tgt : v; }
+    v -= FX_TIME_IN_RAMP;
+    return (v < tgt) ? tgt : v;
+}
+#endif
+
 static void dly_clear_inst(dly_inst_t *D) {
     if (D->len > 0u) dly_clear(D, 0u, D->len);
     D->wr = 0u;
@@ -1855,6 +1872,9 @@ static void dly_clear_inst(dly_inst_t *D) {
     D->hc_l = D->hc_r = 0.0f;
     D->mix_slew = 0.0f;
     D->fb_slew = 0.0f;
+#ifdef OPENRIG_CLICKLESS_BLOCKS
+    D->in_slew = 0.0f;
+#endif
     D->drain_blocks = 0u;
     D->trails_age = 0u;
     D->clear_req = 0u;
@@ -1865,7 +1885,11 @@ void fx_process_delay_trails(int inst, float l[48], float r[48], const fx_block_
     dly_inst_t *D = &g_dly[inst & (FX_TIME_INSTANCES - 1)];
     if (D->clear_req) dly_clear_inst(D);
     if (D->len < DLY_MARGIN || !D->buf_l || !D->buf_r) return; /* owns no part of the delay line right now */
+#ifdef OPENRIG_CLICKLESS_BLOCKS
+    if (!input_en && D->drain_blocks == 0u) { D->in_slew = 0.0f; return; }
+#else
     if (!input_en && D->drain_blocks == 0u) return;
+#endif
     int16_t *dl = D->buf_l + D->anchor, *dr = D->buf_r + D->anchor;
     const int32_t s = D->dir;
     const uint32_t len = D->len;
@@ -1896,6 +1920,10 @@ void fx_process_delay_trails(int inst, float l[48], float r[48], const fx_block_
     float hc_l = D->hc_l, hc_r = D->hc_r;
     float mix = D->mix_slew;
     float fb  = D->fb_slew;
+#ifdef OPENRIG_CLICKLESS_BLOCKS
+    float ins = D->in_slew;
+    const float ins_tgt = input_en ? 1.0f : 0.0f;
+#endif
     float in_pk = 0.0f, wet_pk = 0.0f;
 
     for (int i = 0; i < 48; i++) {
@@ -1969,8 +1997,16 @@ void fx_process_delay_trails(int inst, float l[48], float r[48], const fx_block_
         if (ar > wet_pk) wet_pk = ar;
 
         float dry_l = l[i], dry_r = r[i];
+#ifdef OPENRIG_CLICKLESS_BLOCKS
+        /* The input into the line turns on and off over 5 ms: a step there would come back in every echo */
+        if (ins != ins_tgt) ins = time_in_ramp(ins, ins_tgt);
+        float ins_m  = sw_fade_shape(ins);
+        float feed_l = dry_l * ins_m;
+        float feed_r = dry_r * ins_m;
+#else
         float feed_l = input_en ? dry_l : 0.0f;
         float feed_r = input_en ? dry_r : 0.0f;
+#endif
         if (input_en) {
             float ail = f_abs(dry_l), air = f_abs(dry_r);
             if (ail > in_pk) in_pk = ail;
@@ -2006,6 +2042,9 @@ void fx_process_delay_trails(int inst, float l[48], float r[48], const fx_block_
     D->hc_r = hc_r;
     D->mix_slew = mix;
     D->fb_slew  = fb;
+#ifdef OPENRIG_CLICKLESS_BLOCKS
+    D->in_slew  = ins;
+#endif
 
     if (input_en) {
         D->trails_age = 0u;
@@ -2074,7 +2113,11 @@ void fx_process_reverb_trails(int inst, float l[48], float r[48], const fx_block
     rev_inst_t *R = &g_rev[inst & (FX_TIME_INSTANCES - 1)];
     if (R->clear_req) rev_clear_inst(R);
     rev_tank_t *T = R->t;
+#ifdef OPENRIG_CLICKLESS_BLOCKS
+    if (!input_en && R->drain_blocks == 0u) { R->in_slew = 0.0f; return; }
+#else
     if (!input_en && R->drain_blocks == 0u) return;
+#endif
 
     uint8_t mode = fx_sub_model(b->model);
     /* Effective comb lengths & diffusion differ cleanly per reverb architecture */
@@ -2110,6 +2153,10 @@ void fx_process_reverb_trails(int inst, float l[48], float r[48], const fx_block
     float shim_amt = (mode == 4u) ? (0.12f + p3 * 0.42f) : 0.0f;
 
     float mix = R->mix_slew;
+#ifdef OPENRIG_CLICKLESS_BLOCKS
+    float ins = R->in_slew;
+    const float ins_tgt = input_en ? 1.0f : 0.0f;
+#endif
     uint32_t swr = R->shim_wr;
     float slp = R->shim_lp, sdx = R->shim_dc_x, sdy = R->shim_dc_y;
     float rhp_l = R->hp_l, rhp_r = R->hp_r;
@@ -2122,7 +2169,12 @@ void fx_process_reverb_trails(int inst, float l[48], float r[48], const fx_block
         float wet1 = mix * (0.5f * width + 0.5f);
         float wet2 = mix * (0.5f * (1.0f - width));
 
+#ifdef OPENRIG_CLICKLESS_BLOCKS
+        if (ins != ins_tgt) ins = time_in_ramp(ins, ins_tgt);
+        float in = 0.25f * (l[i] + r[i]) * sw_fade_shape(ins);
+#else
         float in = input_en ? (0.25f * (l[i] + r[i])) : 0.0f;
+#endif
         if (input_en) {
             float ai = f_abs(in);
             if (ai > in_pk) in_pk = ai;
@@ -2178,6 +2230,9 @@ void fx_process_reverb_trails(int inst, float l[48], float r[48], const fx_block
         r[i] = r[i] + wr;
     }
     R->mix_slew = mix;
+#ifdef OPENRIG_CLICKLESS_BLOCKS
+    R->in_slew  = ins;
+#endif
     R->shim_wr = swr;
     R->shim_lp = slp; R->shim_dc_x = sdx; R->shim_dc_y = sdy;
     R->hp_l = rhp_l; R->hp_r = rhp_r; R->hc_l = rhc_l; R->hc_r = rhc_r;

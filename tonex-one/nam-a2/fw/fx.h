@@ -48,6 +48,21 @@ enum {
  * Instance 0 = the one in the lower slot (fx_slot_index order), 1 = the other. */
 #define FX_TIME_INSTANCES   2
 
+/* TONEX Pedal port: clickless block changes. A block turning on or off (or changing model)
+ * crossfades over 5 ms, and the input into a Delay / Reverb line ramps over the same 5 ms:
+ * switched in one go, the waveform jumps (a click), and a step written into a delay line comes
+ * back in every echo (measured on the Pedal with probe/switch_click.py: +14..+58 dB above the steady waveform
+ * before, within +3 dB after).
+ * The One would gain the same, but it is not tested on One hardware yet: only the Pedal build
+ * turns it on, and the One build stays as it was. */
+#if defined(OPENRIG_BOARD_PEDAL) && !defined(OPENRIG_CLICKLESS_BLOCKS)
+#define OPENRIG_CLICKLESS_BLOCKS 1
+#endif
+#ifdef OPENRIG_CLICKLESS_BLOCKS
+#define FX_ONOFF_RAMP_SAMPLES 240
+#define FX_TIME_IN_RAMP       (1.0f / (float)FX_ONOFF_RAMP_SAMPLES)
+#endif
+
 /* Extended 10-band Graphic / 3-band & 10-band Parametric EQ configuration (32 bytes, 7-bit clean!)
  * Matches openrig_core::views::eq_panel::MultiBandEqCfg byte-for-byte. */
 #define EQ_EXT_MAX_BANDS   10
