@@ -422,7 +422,9 @@ impl TonexOneRig {
                 self.fw_boot.confirm_install = false;
                 self.fw_boot.confirm_restore = false;
                 let was_connected = self.tonex.is_connected();
-                if was_connected && !self.tonex.can_reboot_to_sdp() {
+                if let Some(msg) = self.tonex.pedal_flash_refusal() {
+                    self.fw_boot.fail(msg);
+                } else if was_connected && !self.tonex.can_reboot_to_sdp() {
                     let ver = self.tonex.fw_version_label().unwrap_or_else(|| "OpenRig".into());
                     self.fw_boot.fail(format!(
                         "The installed {ver} can't switch the pedal to SDP mode by itself (v1.2.16 and later can). Unplug USB-C, press and hold the stomp footswitch, plug USB-C back in, release the footswitch once the ALT light turns blue, then click Step 1 again."

@@ -727,6 +727,11 @@ pub struct DelayCapPrompt {
     pub long: Vec<(usize, f32, u8)>,
 }
 
+/// Shown instead of running the ToneX One's firmware steps on a TONEX Pedal.
+pub const PEDAL_FIRMWARE_STEPS_OFF: &str = "This is the TONEX Pedal port. The firmware steps here are for the ToneX One only: \
+the Pedal runs OpenRig from RAM, booted with tonex-one/nam-a2/fw/build_pedal.py, and nothing is ever written to its flash. \
+If a ToneX One is in SDP mode now, restart the app first.";
+
 pub fn block_category_title(eff_blk: usize) -> &'static str {
     match eff_blk {
         FX_GATE => "Noise Gate",
@@ -1039,6 +1044,9 @@ pub struct TonexManager {
     pub backup_job: Option<crate::flash_backup::StockBackupJob>,
     pub flash_op_job: Option<crate::flash_ops::FlashOpJob>,
     pub demo_connected: bool,
+    /// The most recently connected OpenRig device was the TONEX Pedal port. Kept after it
+    /// disconnects (e.g. into SDP mode), so Step 1 and the flash steps stay off for it.
+    pub last_device_was_pedal: bool,
     pub status: Option<String>,
     pub error: Option<String>,
     /// Why the preset bank was restored from its backup or reset (see `load_bank`). Shown until
@@ -1289,6 +1297,7 @@ impl TonexManager {
             backup_job: None,
             flash_op_job: None,
             demo_connected: false,
+            last_device_was_pedal: false,
             status: None,
             error: None,
             bank_note,
@@ -1824,6 +1833,15 @@ impl TonexManager {
         }
     }
 
+    /// Why the ToneX One's firmware steps (RAM boot, backup, install, restore) must not run, when the
+    /// device is (or last was) the TONEX Pedal port. Same MCU and SDP loader as the One, so the
+    /// loader cannot tell them apart: the One's firmware would drive pins the Pedal's front board
+    /// drives, and its flash layout does not fit the Pedal.
+    pub fn pedal_flash_refusal(&self) -> Option<String> {
+        let pedal = self.device.as_ref().map_or(self.last_device_was_pedal, TonexMidi::is_tonex_pedal);
+        pedal.then(|| PEDAL_FIRMWARE_STEPS_OFF.to_string())
+    }
+
     pub fn is_connected(&self) -> bool {
         self.device.is_some() || self.backup_running() || self.flash_op_running() || self.demo_connected
     }
@@ -1910,6 +1928,7 @@ impl TonexManager {
         let _ = dev.request_fx_state();
         let _ = dev.request_slot_state(target_slot);
         let _ = dev.request_autosave_state();
+        self.last_device_was_pedal = dev.is_tonex_pedal();
         self.device = Some(dev);
         self.clear_fw_status();
         self.had_connected_once = true;
@@ -2043,6 +2062,9 @@ impl TonexManager {
     }
 
     pub fn start_stock_backup(&mut self) -> Result<(), String> {
+        if let Some(msg) = self.pedal_flash_refusal() {
+            return Err(msg);
+        }
         let Some(label) = self.fw_version_label() else {
             return Err("OpenRig Firmware is not connected. Run Step 1 first.".into());
         };
@@ -2068,6 +2090,10 @@ impl TonexManager {
 
     pub fn start_install_openrig(&mut self) -> Result<(), String> {
         let kind = crate::flash_ops::FlashOpKind::InstallOpenRig;
+        if let Some(msg) = self.pedal_flash_refusal() {
+            self.flash_op_job = Some(crate::flash_ops::FlashOpJob::failed(kind, msg.clone()));
+            return Err(msg);
+        }
         if self.fw_ver.is_none() {
             let msg = "OpenRig Firmware is not connected. Run Step 1 first.".to_string();
             self.flash_op_job = Some(crate::flash_ops::FlashOpJob::failed(kind, msg.clone()));
@@ -2097,6 +2123,10 @@ impl TonexManager {
 
     pub fn start_restore_stock(&mut self, bin_path: PathBuf) -> Result<(), String> {
         let kind = crate::flash_ops::FlashOpKind::RestoreStock(bin_path);
+        if let Some(msg) = self.pedal_flash_refusal() {
+            self.flash_op_job = Some(crate::flash_ops::FlashOpJob::failed(kind, msg.clone()));
+            return Err(msg);
+        }
         if self.fw_ver.is_none() {
             let msg = "OpenRig Firmware is not connected. Run Step 1 first.".to_string();
             self.flash_op_job = Some(crate::flash_ops::FlashOpJob::failed(kind, msg.clone()));
@@ -5617,6 +5647,23 @@ mod preset_data_tests {
         t.gain = 64;
         t.color_idx = 0;
         assert_eq!(infer_pedal_setlist_from_bank(&setlists, &t), None);
+    }
+
+    #[test]
+    fn firmware_steps_refused_after_a_tonex_pedal() {
+        let mut mgr = TonexManager::new(eframe::egui::Context::default());
+        assert!(mgr.pedal_flash_refusal().is_none());
+        // The Pedal connected earlier and is now gone (e.g. rebooted into SDP mode).
+        mgr.last_device_was_pedal = true;
+        let msg = mgr.pedal_flash_refusal().expect("refused");
+        assert!(msg.contains("TONEX Pedal") && msg.contains("build_pedal.py"), "{msg}");
+        assert_eq!(mgr.start_stock_backup(), Err(msg.clone()));
+        assert_eq!(mgr.start_install_openrig(), Err(msg.clone()));
+        assert!(matches!(mgr.flash_op_status(),
+            crate::flash_ops::FlashOpStatus::Failed { kind: crate::flash_ops::FlashOpKind::InstallOpenRig, ref error } if *error == msg));
+        assert_eq!(mgr.start_restore_stock(PathBuf::from("stock.bin")), Err(msg.clone()));
+        assert!(matches!(mgr.flash_op_status(),
+            crate::flash_ops::FlashOpStatus::Failed { kind: crate::flash_ops::FlashOpKind::RestoreStock(_), .. }));
     }
 
     #[test]
