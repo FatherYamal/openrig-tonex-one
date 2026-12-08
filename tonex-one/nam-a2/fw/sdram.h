@@ -8,7 +8,11 @@
  * 0x80000000 (stock DCD maps a 32 MB window that mirrors). See docs/looper-design.md. */
 
 #define SDRAM_BASE      0x80000000u
+#if defined(OPENRIG_BOARD_PEDAL) && defined(OPENRIG_PEDAL_SDRAM)
+#define SDRAM_SIZE      0x02000000u /* TONEX Pedal: W9825G6KH, 32 MB (sdram_pedal.c) */
+#else
 #define SDRAM_SIZE      0x01000000u /* 16 MB */
+#endif
 #define SDRAM_COLD_RESERVE 0x10000u  /* first 64 KB: .text.cold window (see link_fw.ld) */
 
 /* Bring up SEMC + pins (stock DCD values, BR0 forced to 16 MB), run a short
@@ -33,5 +37,11 @@ size_t sdram_bytes_free(void);
  * if SDRAM is down or the range is out of bounds. Does not touch the bump
  * pointer. */
 uint32_t sdram_march(uint32_t offset, uint32_t nbytes);
+
+#if defined(OPENRIG_BOARD_PEDAL) && defined(OPENRIG_PEDAL_SDRAM)
+/* TONEX Pedal (sdram_pedal.c): bring SEMC + the 32 MB part up and self-test it; 1 = up, 0 = down
+ * (pads back to GPIO, record at 0x2027C880). Called by board_pedal.c's sdram_init after the cold copy. */
+int pedal_sdram_up(void);
+#endif
 
 #endif /* TONEX_SDRAM_H */

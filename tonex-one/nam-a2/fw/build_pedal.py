@@ -9,7 +9,9 @@ Toolchain: arm-none-eabi-gcc on PATH (Homebrew; no newlib needed, see pedal_sysi
   python3 build_pedal.py --build-only
   python3 build_pedal.py            # build, then boot (pedal must be in SDP mode: B held while 9 V goes on)
   python3 build_pedal.py --minimal  # audio path only (main_pedal.c), see --status
-  python3 build_pedal.py --status   # read the status / fault blocks over SDP (pedal back in SDP mode)
+  python3 build_pedal.py --status   # read the status / fault / SDRAM blocks over SDP (pedal back in SDP mode)
+  --sdram                           # also bring up the 32 MB SDRAM (sdram_pedal.c: self-tested, falls back to
+                                    # "no SDRAM" on any failure; looper, Freeze, NAM align, 2 s delays)
   --no-cold-move                    # keep the link as it was (no pedal_cold.py section moves)
 """
 import os, struct, subprocess, sys, time
@@ -26,6 +28,8 @@ FMAXF_H   = os.path.join(ROOT_DIR, "bench", "inline_fmaxf.h")
 LINK_LD   = os.path.join(SCRIPT_DIR, "link_fw.ld")
 OCRAM_IMAGE_MAX = 0x21800
 STATUS_ADDR, FAULT_ADDR = 0x2027C900, 0x2027C800
+SDRAM_REC_ADDR, SDRAM_REC_MAGIC = 0x2027C880, 0x52445350   # sdram_pedal.c boot record ("PSDR")
+SDRAM_BUILD = "--sdram" in sys.argv
 # Must match cold.h / board_pedal.c
 COLD_WIN_BASE, COLD_WIN_SIZE = 0x00014000, 0xC000
 COLD_STAGING_ADDR, COLD_STAGING_MAX = 0x20260000, 0x2027D000 - 0x20260000
@@ -37,7 +41,7 @@ COMMON_FLAGS = [
     "-DNAM_A2LITE_MAX_BUFFER_SIZE=48", "-DOPENRIG_BOARD_PEDAL",
     "-isystem", os.path.join(SCRIPT_DIR, "pedal_sysinc"),
     "-Wall", "-Wextra", "-ffunction-sections",
-]
+] + (["-DOPENRIG_PEDAL_SDRAM"] if SDRAM_BUILD else [])
 
 D = lambda n: os.path.join(SCRIPT_DIR, n)
 ENG = os.path.join(ROOT_DIR, "deps", "tone3000-embedded")
@@ -48,6 +52,7 @@ MAIN_FULL = [("main.c", D("main.c"), ["-Os"]), ("pedal_stubs.c", D("pedal_stubs.
 MAIN_MIN = [("main_pedal.c", D("main_pedal.c"), ["-Os"]), ("pedal_stubs.c", D("pedal_stubs.c"), ["-Os"])]
 SOURCES = [
     ("board_pedal.c", D("board_pedal.c"), ["-Os"]),
+] + ([("sdram_pedal.c", D("sdram_pedal.c"), ["-Os"])] if SDRAM_BUILD else []) + [
     ("cold_stub.c",   D("cold_stub.c"),   ["-Os"]),
     ("codec_pedal.c", D("codec_pedal.c"), ["-O2"]),
     ("usb_dev.c",     D("usb_dev.c"),     ["-Os"]),
@@ -131,6 +136,8 @@ def build():
     run([OBJCOPY, "-O", "binary", "--only-section=.text.cold", elf, cold_path])
     run([SIZE, "-A", elf])
     cold_len = os.path.getsize(cold_path)
+    print("SDRAM: " + ("brought up at boot (--sdram), falls back to none on failure" if SDRAM_BUILD
+                       else "not used (add --sdram to try it)"))
     print(f"OCRAM image {os.path.getsize(bin_path)} bytes (max {OCRAM_IMAGE_MAX - 0x40}), "
           f"cold {cold_len} bytes (max {min(COLD_WIN_SIZE, COLD_STAGING_MAX)})")
     if cold_len > min(COLD_WIN_SIZE, COLD_STAGING_MAX):
@@ -160,6 +167,7 @@ def boot(bin_path):
     print(f"SDP: HAB 0x{hab:08X}, status 0x{stat:08X}")
     s.write32(FAULT_ADDR, 0)
     s.write32(STATUS_ADDR, 0)
+    s.write32(SDRAM_REC_ADDR, 0)
     cold = open(bin_path.replace(".bin", ".cold.bin"), "rb").read()
     assert cold[:4] == struct.pack("<I", COLD_MAGIC) and len(cold) <= COLD_STAGING_MAX
     s.write32(COLD_PRELOAD_FLAG_ADDR, 0)
@@ -172,13 +180,36 @@ def boot(bin_path):
     s.close()
 
 
+SDRAM_STAGES = {0: "up", 1: "PLL2 did not lock", 2: "SEMC clock divider stayed busy", 3: "SEMC never idle",
+                4: "precharge command failed", 5: "auto-refresh command failed", 6: "mode-register command failed",
+                7: "data bus test (detail = wrong bits)",
+                8: "address test (detail = address line offset; a part that mirrors gives its real size, "
+                   "0x1000000 = 16 MB)", 9: "pattern test (detail = offset)",
+                0x81: "stopped during pad setup / IP commands (hang or fault there)",
+                0x82: "stopped during the self-test (hang or fault there)"}
+
+
+def sdram_record_text(sd):
+    """One line for sdram_pedal.c's boot record (magic, ok, stage, detail, size, test us, SEMC_INTR)."""
+    if sd[0] != SDRAM_REC_MAGIC:
+        return "SDRAM: no record (default build, or the pedal did not get that far)"
+    ok, stage, detail, size, us, intr = sd[1:7]
+    if ok == 1:
+        return f"SDRAM: up, {size >> 20} MB, self-test {us} us"
+    what = SDRAM_STAGES.get(stage, f"stage {stage}")
+    extra = f", detail 0x{detail:X}" if 7 <= stage < 0x80 else ""
+    return f"SDRAM: DOWN ({what}{extra}); window {size >> 20} MB, SEMC_INTR 0x{intr:X}. Audio runs without it."
+
+
 def status():
     sys.path.insert(0, PROBE_DIR)
     from sdp import Sdp
     s = Sdp()
     f = s.read_regs(FAULT_ADDR, 8)
     st = s.read_regs(STATUS_ADDR, 16)
+    sd = s.read_regs(SDRAM_REC_ADDR, 8)
     s.close()
+    print(sdram_record_text(sd))
     if f[0] == 0x544C4650:
         if f[1] == 3:
             why = {1: "host did not set the preload flag", 2: "linked for another window", 3: "bad length",

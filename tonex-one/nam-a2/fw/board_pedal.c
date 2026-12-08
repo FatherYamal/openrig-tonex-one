@@ -5,9 +5,9 @@
  * board's RT1011 (except the blue light above B: GPIO_EMC_41, see board_led_*), so there is nothing to read here yet; footswitch B is wired to BOOT_MODE0 and to
  * GPIO_B0_14, which is now the codec's LRCK, so it is not read either.
  *
- * SDRAM (W9825G6KH on SEMC) is not brought up: its pins are not verified on the Pedal. The SDRAM
- * API reports "down" (features that need it stay off); the One's SDRAM cold-code window is moved to
- * low OCRAM instead (see sdram_init below).
+ * SDRAM (W9825G6KH on SEMC): brought up only in a `build_pedal.py --sdram` build (sdram_pedal.c,
+ * self-tested, falls back to "down"). Otherwise the SDRAM API reports "down" (features that need it
+ * stay off). Either way the One's SDRAM cold-code window lives in the free top of ITCM (sdram_init).
  *
  * Faults: no LEDs to show a colour, so the handlers record the fault in OCRAM (PEDAL_FAULT_*) and
  * hand the chip back to the ROM serial downloader, where the host can read the record with SDP.
@@ -189,7 +189,8 @@ __attribute__((naked)) void board_unexpected_isr(void) {
  * The host parks the blob at COLD_STAGING_ADDR (inside the capture pool) and sets COLD_PRELOAD_FLAG_ADDR
  * last, exactly as for the One; sdram_init() copies it up before dsp_init() fills the pool. TCM is not
  * cached and is executable, so no cache maintenance or MPU region is needed.
- * sdram_ok() stays 0, so SDRAM-only features (looper, freeze, long delays) stay off. */
+ * SDRAM itself comes up after the copy only in an OPENRIG_PEDAL_SDRAM build (pedal_sdram_up, data
+ * only); otherwise sdram_ok() stays 0, so SDRAM-only features (looper, freeze, long delays) stay off. */
 #define COLD_WIN_BASE 0x00014000u
 #define COLD_WIN_SIZE 0x0000C000u
 static int g_cold;
@@ -221,12 +222,18 @@ int sdram_init(void) {
     __asm__ volatile("dsb\nisb" ::: "memory");
     if (dst[0] != COLD_MAGIC || dst[words - 1u] != src[words - 1u]) cold_missing(5u);
     g_cold = 1;
+#ifdef OPENRIG_PEDAL_SDRAM
+    return pedal_sdram_up();                                /* 0 = down, audio carries on without it */
+#else
     return 0;                                               /* SDRAM itself: not available */
+#endif
 }
+#ifndef OPENRIG_PEDAL_SDRAM
 int sdram_ok(void) { return 0; }
 void *sdram_alloc(size_t bytes) { (void)bytes; return (void *)0; }
 size_t sdram_bytes_free(void) { return 0; }
 uint32_t sdram_march(uint32_t offset, uint32_t nbytes) { (void)offset; (void)nbytes; return 0xFFFFFFFFu; }
+#endif
 int cold_code_ready(void) { return g_cold; }
 int cold_exec_ping(uint32_t *token_out) {
     if (!g_cold || !token_out) return 0;
