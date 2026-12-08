@@ -339,7 +339,7 @@ fn run_backup_worker(
         ));
     }
     let hex = sha256_hex(&pc_sha);
-    let path = save_verified_backup(info, &buf, &hex)
+    let path = save_verified_backup(info, &buf, &hex, dev.is_tonex_pedal())
         .map_err(|e| format!("Failed to save backup file: {e}"))?;
 
     Ok(BackupStatus::Verified {
@@ -351,16 +351,18 @@ fn run_backup_worker(
     })
 }
 
-fn save_verified_backup(info: TonexFlashInfo, data: &[u8], sha_hex: &str) -> std::io::Result<PathBuf> {
+/// File stem of a verified backup: the device in the name, so a ToneX One and a TONEX Pedal backup
+/// (same MCU, different flash contents) can never be mixed up.
+fn backup_stem(info: &TonexFlashInfo, sha_hex: &str, pedal: bool) -> String {
+    let device = if pedal { "tonex_pedal" } else { "tonex_one" };
+    format!("{device}_stock_{}_{}MB_{}", info.jedec_hex(), info.flash_size / (1024 * 1024), &sha_hex[..8])
+}
+
+fn save_verified_backup(info: TonexFlashInfo, data: &[u8], sha_hex: &str, pedal: bool) -> std::io::Result<PathBuf> {
     let dir = pod_store::data_dir().join("backups");
     std::fs::create_dir_all(&dir)?;
-    let mb = info.flash_size / (1024 * 1024);
-    let stem = format!(
-        "tonex_one_stock_{}_{}MB_{}",
-        info.jedec_hex(),
-        mb,
-        &sha_hex[..8]
-    );
+    let stem = backup_stem(&info, sha_hex, pedal);
+    let device = if pedal { "TONEX Pedal (MIMXRT1061, master)" } else { "ToneX One (MIMXRT1061)" };
     let bin_path = dir.join(format!("{stem}.bin"));
     let sha_path = dir.join(format!("{stem}.sha256"));
 
@@ -370,7 +372,7 @@ fn save_verified_backup(info: TonexFlashInfo, data: &[u8], sha_hex: &str) -> std
 
     let sha_text = format!(
         "{sha_hex}  {stem}.bin\n\
-         # Device: ToneX One (MIMXRT1061)\n\
+         # Device: {device}\n\
          # Flash: {}\n\
          # Size: {} bytes\n\
          # ROM API: 0x{:08X}\n\
@@ -497,6 +499,13 @@ mod diag_tests {
         assert!(msg.contains("sr=00/00/60(QE=0)"));
         assert!(msg.contains("diff=0x00001234(DEADBEEF^=DEADBEEE)"));
         assert!(msg.contains("cscmr1=0x63800040"));
+    }
+
+    #[test]
+    fn backup_names_say_which_device() {
+        let sha = "0123456789abcdef";
+        assert_eq!(backup_stem(&sample_info(), sha, false), "tonex_one_stock_EF7018_16MB_01234567");
+        assert_eq!(backup_stem(&sample_info(), sha, true), "tonex_pedal_stock_EF7018_16MB_01234567");
     }
 
     #[test]

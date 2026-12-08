@@ -1,8 +1,8 @@
 /* TONEX Pedal build: stand-ins for the One's flash, UI and USB-host modules, so main.c links unchanged.
  *
- * - qspi_ro: no FlexSPI access at all. Every call reports "not ready" / fails, so main.c's persist and
- *   autosave paths stop before any flash access (the Pedal port runs from RAM and must never write flash).
- *   qspi_crc32 is real (main.c uses it for in-RAM checks too).
+ * - qspi_ro (--minimal build only): no FlexSPI access at all. Every call reports "not ready" / fails.
+ *   qspi_crc32 is real (main.c uses it for in-RAM checks too). The full build defines PEDAL_QSPI_RO and links
+ *   the real qspi_ro.c instead, for the read-only stock backup; its write path is compiled out there.
  * - pedal_ui: the Pedal's knobs/footswitches/LEDs are behind the front board's RT1011; only the blue B light
  *   (GPIO_EMC_41) is the master's, and shows run / bypass / tuner.
  * - usb_role / usb_host: device mode only (no USB-host MIDI controllers on the Pedal port yet).
@@ -16,6 +16,7 @@
 #include "usb_host.h"
 #include "tuner.h"
 
+#ifndef PEDAL_QSPI_RO
 /* ---- qspi_ro: always "no flash" ---- */
 static const qspi_ro_info_t g_qinfo;   /* all zero: ready = 0, openrig_installed = 0 */
 static uint8_t g_fcb_zero[512];
@@ -67,6 +68,7 @@ uint32_t qspi_crc32_update(uint32_t state, const uint8_t *data, uint32_t len) {
     return state;
 }
 uint32_t qspi_crc32(const uint8_t *data, uint32_t len) { return ~qspi_crc32_update(0xFFFFFFFFu, data, len); }
+#endif /* !PEDAL_QSPI_RO */
 
 /* ---- pedal_ui: no controls on the master MCU; only the blue B light (board_pedal.c, as LED_ALT) ----
  * On = running, effects on. Off = bypass. Blinking = tuner. A flash (knob / CC / editor activity)

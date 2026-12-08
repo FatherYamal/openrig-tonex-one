@@ -727,10 +727,15 @@ pub struct DelayCapPrompt {
     pub long: Vec<(usize, f32, u8)>,
 }
 
-/// Shown instead of running the ToneX One's firmware steps on a TONEX Pedal.
-pub const PEDAL_FIRMWARE_STEPS_OFF: &str = "This is the TONEX Pedal port. The firmware steps here are for the ToneX One only: \
+/// Shown instead of running the ToneX One's firmware steps (RAM boot, install, restore) on a TONEX Pedal.
+pub const PEDAL_FIRMWARE_STEPS_OFF: &str = "This is the TONEX Pedal port. Step 1, Restore Stock and Step 3 are for the ToneX One only: \
 the Pedal runs OpenRig from RAM, booted with tonex-one/nam-a2/fw/build_pedal.py, and nothing is ever written to its flash. \
 If a ToneX One is in SDP mode now, restart the app first.";
+
+/// The firmware window's note on the TONEX Pedal port: what Step 2 does there and what is off.
+pub const PEDAL_FIRMWARE_VIEW_NOTE: &str = "TONEX Pedal port: Backup Now in Step 2 reads the Pedal's 16 MB flash (read-only) and saves a \
+verified copy of IK's stock firmware on this computer. Step 1, Restore Stock and Step 3 are for the ToneX One only and stay off: \
+the Pedal runs OpenRig from RAM (build_pedal.py), and nothing is written to its flash.";
 
 pub fn block_category_title(eff_blk: usize) -> &'static str {
     match eff_blk {
@@ -2074,12 +2079,15 @@ impl TonexManager {
         }
     }
 
+    /// Step 2 "Backup Now": read-only, so it also runs on the TONEX Pedal port (its firmware answers the
+    /// read commands 0x40-0x44 and has no flash write path).
     pub fn start_stock_backup(&mut self) -> Result<(), String> {
-        if let Some(msg) = self.pedal_flash_refusal() {
-            return Err(msg);
-        }
         let Some(label) = self.fw_version_label() else {
-            return Err("OpenRig Firmware is not connected. Run Step 1 first.".into());
+            return Err(if self.is_pedal() {
+                "OpenRig is not connected. Boot it on the Pedal with build_pedal.py first.".into()
+            } else {
+                "OpenRig Firmware is not connected. Run Step 1 first.".into()
+            });
         };
         if !self.supports_flash_backup() {
             return Err(format!(
@@ -5759,7 +5767,9 @@ mod preset_data_tests {
         mgr.last_device_was_pedal = true;
         let msg = mgr.pedal_flash_refusal().expect("refused");
         assert!(msg.contains("TONEX Pedal") && msg.contains("build_pedal.py"), "{msg}");
-        assert_eq!(mgr.start_stock_backup(), Err(msg.clone()));
+        // The read-only backup is not refused: with nothing connected it only asks for build_pedal.py.
+        let backup_err = mgr.start_stock_backup().unwrap_err();
+        assert!(backup_err.contains("build_pedal.py") && backup_err != msg, "{backup_err}");
         assert_eq!(mgr.start_install_openrig(), Err(msg.clone()));
         assert!(matches!(mgr.flash_op_status(),
             crate::flash_ops::FlashOpStatus::Failed { kind: crate::flash_ops::FlashOpKind::InstallOpenRig, ref error } if *error == msg));

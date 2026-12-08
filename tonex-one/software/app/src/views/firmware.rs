@@ -531,15 +531,13 @@ pub fn show(
             );
 
             ui.add_space(6.0);
-            // TONEX Pedal port: the One's steps below are refused (app and pod-midi); show why, greyed out.
+            // TONEX Pedal port: only Step 2's read-only "Backup Now" runs; Step 1, Restore and Step 3 are
+            // the One's and are refused (app and pod-midi), so they are greyed out here.
             if pedal {
-                inline_callout(ui, theme::WARN, crate::tonex::PEDAL_FIRMWARE_STEPS_OFF);
+                inline_callout(ui, theme::WARN, crate::tonex::PEDAL_FIRMWARE_VIEW_NOTE);
                 ui.add_space(6.0);
             }
             ui.scope(|ui| {
-            if pedal {
-                ui.disable();
-            }
 
             // ── STEP 1: Test Firmware in RAM ──────────────────────────────────
             let s1_tone = if fw_ready_v24 || fw_newer {
@@ -551,6 +549,9 @@ pub fn show(
             };
             let s1_can_click = !busy && (fw.sdp_present || connected);
             step_card(ui, s1_tone, |ui| {
+                if pedal {
+                    ui.disable();
+                }
                 let (badge, badge_col) = if fw_ready_v24 {
                     ("READY", theme::OK)
                 } else if fw_newer {
@@ -775,7 +776,7 @@ pub fn show(
                     }
 
                     let r_lbl = if restore_running { "Restoring…" } else { "Restore Stock" };
-                    let r_enabled = fw_ready_v24 && has_backup && !busy;
+                    let r_enabled = fw_ready_v24 && has_backup && !busy && !pedal;
                     let r_resp = action_button(ui, half_w, r_lbl, r_enabled, BtnStyle::WarmCaution);
                     if r_resp.clicked() {
                         fw.confirm_restore = true;
@@ -783,7 +784,9 @@ pub fn show(
                         fw.risk_accepted = false;
                     }
                     if !r_enabled {
-                        let tip = if !has_backup {
+                        let tip = if pedal {
+                            "Not on the TONEX Pedal yet: the backup is read-only for now.".to_string()
+                        } else if !has_backup {
                             "Create or load a verified stock backup first.".to_string()
                         } else {
                             format!("Load OpenRig {BUNDLED_FW_VERSION} in Step 1 first.")
@@ -813,6 +816,9 @@ pub fn show(
                 CardTone::Locked
             };
             step_card(ui, s3_tone, |ui| {
+                if pedal {
+                    ui.disable();
+                }
                 let (badge, badge_col) = if install_done || (already_installed && fw_ready_v24) {
                     ("INSTALLED", theme::OK)
                 } else if has_backup {

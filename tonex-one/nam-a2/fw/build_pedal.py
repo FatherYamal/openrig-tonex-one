@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """TONEX Pedal port, step 1: build the OpenRig DSP firmware for the Pedal and boot it into RAM over SDP.
 
-No flash access anywhere: qspi_ro is replaced by pedal_stubs.c, main.c's flash commands are compiled out
-(OPENRIG_BOARD_PEDAL), and SDP only writes OCRAM 0x2022xxxx-0x2027xxxx. The One's SDRAM "cold" code window
+No flash writes anywhere: the full build links qspi_ro.c only for the read-only stock backup (SysEx 0x40-0x44,
+0x49); its sector write and main.c's write commands 0x45-0x48 are compiled out (OPENRIG_BOARD_PEDAL), and
+presets never touch FlexSPI. --minimal keeps pedal_stubs.c's "no flash" qspi stand-in. SDP only writes OCRAM
+0x2022xxxx-0x2027xxxx. The One's SDRAM "cold" code window
 is linked at ITCM 0x14000 (free top of ITCM; board_pedal.c copies it there at boot).
 Toolchain: arm-none-eabi-gcc on PATH (Homebrew; no newlib needed, see pedal_sysinc/).
 
@@ -47,8 +49,8 @@ D = lambda n: os.path.join(SCRIPT_DIR, n)
 ENG = os.path.join(ROOT_DIR, "deps", "tone3000-embedded")
 # Full build: the One's main.c (editor SysEx, presets, MIDI map) with pedal_stubs.c standing in for the
 # flash / UI / USB-host modules. --minimal: main_pedal.c (audio path + REBOOT_TO_SDP only, SDP status block).
-MAIN_FULL = [("main.c", D("main.c"), ["-Os"]), ("pedal_stubs.c", D("pedal_stubs.c"), ["-Os"]),
-             ("autosave.c", D("autosave.c"), ["-Os"])]
+MAIN_FULL = [("main.c", D("main.c"), ["-Os"]), ("pedal_stubs.c", D("pedal_stubs.c"), ["-Os", "-DPEDAL_QSPI_RO"]),
+             ("qspi_ro.c", D("qspi_ro.c"), ["-Os"]), ("autosave.c", D("autosave.c"), ["-Os"])]
 MAIN_MIN = [("main_pedal.c", D("main_pedal.c"), ["-Os"]), ("pedal_stubs.c", D("pedal_stubs.c"), ["-Os"])]
 SOURCES = [
     ("board_pedal.c", D("board_pedal.c"), ["-Os"]),
