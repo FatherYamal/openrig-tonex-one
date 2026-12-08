@@ -610,6 +610,10 @@ pub fn show(
                         if r.clicked() {
                             out.push(Intent::Tonex(crate::tonex::TonexIntent::RunInstalledFirmware));
                         }
+                    } else if tonex.is_pedal() {
+                        let text = "TONEX Pedal port: OpenRig runs from RAM. Switching the pedal off and on starts IK's \
+                                    firmware again; boot OpenRig with build_pedal.py.";
+                        ui.add(egui::Label::new(RichText::new(text).size(11.5).color(theme::MUTED)).wrap());
                     } else {
                         let text = format!("To go back to {what}, unplug the pedal and plug it back in.");
                         ui.add(egui::Label::new(RichText::new(text).size(11.5).color(theme::MUTED)).wrap());

@@ -908,6 +908,9 @@ pub struct TonexManager {
     /// started from flash, else asked once per connection (firmware v1.2.14+).
     pub fw_installed: Option<tonex::InstalledFirmware>,
     fw_installed_asked: bool,
+    /// SDRAM reported by the pedal (SysEx 0x09 -> 0x59), asked on connect to the TONEX Pedal port
+    /// only. `None` = not asked or no reply yet (see `sdram_available`).
+    pub sdram_ok: Option<bool>,
     pub looper_sel: u8,
     pub looper_mem: u8,
     pub looper_restart: bool,
@@ -1190,6 +1193,7 @@ impl TonexManager {
             fw_from_flash: None,
             fw_installed: None,
             fw_installed_asked: false,
+            sdram_ok: None,
             looper_sel: 0,
             looper_mem: 0,
             looper_restart: false,
@@ -1838,8 +1842,7 @@ impl TonexManager {
     /// loader cannot tell them apart: the One's firmware would drive pins the Pedal's front board
     /// drives, and its flash layout does not fit the Pedal.
     pub fn pedal_flash_refusal(&self) -> Option<String> {
-        let pedal = self.device.as_ref().map_or(self.last_device_was_pedal, TonexMidi::is_tonex_pedal);
-        pedal.then(|| PEDAL_FIRMWARE_STEPS_OFF.to_string())
+        self.is_pedal().then(|| PEDAL_FIRMWARE_STEPS_OFF.to_string())
     }
 
     pub fn is_connected(&self) -> bool {
@@ -1929,6 +1932,11 @@ impl TonexManager {
         let _ = dev.request_slot_state(target_slot);
         let _ = dev.request_autosave_state();
         self.last_device_was_pedal = dev.is_tonex_pedal();
+        if self.last_device_was_pedal {
+            // The Pedal port may run without SDRAM: ask, so the looper, Freeze, NAM align and the
+            // long delay curve follow what the pedal really has (the One is left as it was).
+            let _ = dev.request_sdram_status();
+        }
         self.device = Some(dev);
         self.clear_fw_status();
         self.had_connected_once = true;
@@ -1950,7 +1958,11 @@ impl TonexManager {
         // Preserve `self.unsaved_drafts` across unplug/replug for the lifetime of the open app!
         self.pedal_stored = [const { None }; NUM_SLOTS];
         self.error = None;
-        self.status = Some("Connected to ToneX One".into());
+        self.status = Some(if self.last_device_was_pedal {
+            "Connected to TONEX Pedal (OpenRig port, running from RAM)".into()
+        } else {
+            "Connected to ToneX One".into()
+        });
         self.last_ping = Instant::now();
         if self.audio.listen_enabled || self.audio.input_send_enabled {
             self.audio_bridge.update_config(self.audio.clone());
@@ -2003,6 +2015,7 @@ impl TonexManager {
     /// on it without a replug (Firmware v1.3.41+).
     pub fn can_run_installed(&self) -> bool {
         (self.device.is_some() || self.demo_connected)
+            && !self.is_pedal()
             && self.fw_from_flash == Some(false)
             && self.fw_ver.is_some_and(|v| v >= (1, 3, 41))
     }
@@ -2365,7 +2378,8 @@ impl TonexManager {
             match ev {
                 TonexEvent::Telemetry(t) => self.apply_telemetry(t),
                 TonexEvent::InstalledFirmware(i) => self.fw_installed = Some(i),
-                TonexEvent::SdramStatus { .. } | TonexEvent::ColdPing { .. } => {}
+                TonexEvent::SdramStatus { ok, .. } => self.sdram_ok = Some(ok),
+                TonexEvent::ColdPing { .. } => {}
                 TonexEvent::LooperState { selected, mem_pct, restart, loops, tone } => {
                     self.looper_sel = selected;
                     self.looper_mem = mem_pct;
@@ -2457,7 +2471,7 @@ impl TonexManager {
                     }
                 }
                 TonexEvent::SaveAck { slot, ok } if ok => {
-                    self.status = Some(format!("Saved preset & FX chain to slot {}", slot + 1));
+                    self.status = Some(self.saved_slot_status(slot));
                 }
                 TonexEvent::CloneAck { slot, ok } if ok => {
                     self.valid_mask |= 1u16 << (slot & 0x0F);
@@ -2468,6 +2482,7 @@ impl TonexManager {
     }
 
     fn clear_fw_status(&mut self) {
+        self.sdram_ok = None;
         self.fw_ver = None;
         self.fw_from_flash = None;
         self.fw_installed = None;
@@ -2486,7 +2501,8 @@ impl TonexManager {
         match t.booted_from_flash {
             Some(true) => self.fw_installed = Some(tonex::InstalledFirmware::Same),
             // Loaded into RAM (e.g. a Step 1 test): ask the pedal what's in flash, once.
-            Some(false) if !self.fw_installed_asked && (t.fw_major, t.fw_minor, t.fw_patch) >= (1, 2, 14) => {
+            // Not the Pedal port: it has no flash access and drops the question.
+            Some(false) if !self.fw_installed_asked && !self.is_pedal() && (t.fw_major, t.fw_minor, t.fw_patch) >= (1, 2, 14) => {
                 self.fw_installed_asked = true;
                 if let Some(dev) = self.device.as_mut() {
                     let _ = dev.request_installed_match();
@@ -3009,7 +3025,43 @@ impl TonexManager {
 
     /// True when the connected pedal (or bundled offline firmware) runs SDRAM 2000 ms Delay (FW v1.3.28+).
     pub fn sdram_delay_supported(&self) -> bool {
-        self.fw_ver.is_none_or(|v| v >= (1, 3, 28))
+        self.fw_ver.is_none_or(|v| v >= (1, 3, 28)) && self.sdram_available()
+    }
+
+    /// The device is (or last was) the TONEX Pedal port.
+    pub fn is_pedal(&self) -> bool {
+        self.device.as_ref().map_or(self.last_device_was_pedal, TonexMidi::is_tonex_pedal)
+    }
+
+    /// The pedal has working SDRAM (looper, Freeze, NAM align / doubling, 2 s delays). The One is
+    /// assumed to have it; the Pedal port only once it says so (SysEx 0x09).
+    pub fn sdram_available(&self) -> bool {
+        self.sdram_ok.unwrap_or(!self.is_pedal())
+    }
+
+    /// The 3-loop looper: firmware v1.3.20+ with SDRAM.
+    pub fn looper_supported(&self) -> bool {
+        self.fw_ver.is_none_or(|v| v >= (1, 3, 20)) && self.sdram_available()
+    }
+
+    /// Audio Freeze: firmware v1.3.26+ with SDRAM.
+    pub fn freeze_supported(&self) -> bool {
+        self.fw_ver.is_none_or(|v| v >= (1, 3, 26)) && self.sdram_available()
+    }
+
+    /// The pedal's own knobs, footswitch modes and coloured lights work. Not yet on the Pedal port:
+    /// its front panel sits behind a second chip OpenRig does not talk to.
+    pub fn front_panel_supported(&self) -> bool {
+        !self.is_pedal()
+    }
+
+    /// Status line after a preset save. The Pedal port keeps presets in RAM only.
+    pub fn saved_slot_status(&self, slot: u8) -> String {
+        if self.is_pedal() {
+            format!("Saved to slot {} in the pedal's RAM only: the TONEX Pedal port loses it at power-off", slot + 1)
+        } else {
+            format!("Saved preset & FX chain to slot {}", slot + 1)
+        }
     }
 
     fn apply_tempo_sync_all(&mut self) {
@@ -3344,7 +3396,7 @@ impl TonexManager {
                 } else {
                     self.write_snapshot_to_slot(slot, &snap);
                 }
-                self.status = Some(format!("Saved preset & FX chain to slot {}", slot + 1));
+                self.status = Some(self.saved_slot_status(slot));
             }
             TonexIntent::PullSlotFromPedal(slot) => {
                 let slot = slot & 0x0F;
@@ -5647,6 +5699,56 @@ mod preset_data_tests {
         t.gain = 64;
         t.color_idx = 0;
         assert_eq!(infer_pedal_setlist_from_bank(&setlists, &t), None);
+    }
+
+    /// TONEX Pedal port: features that need SDRAM or the front panel follow what the pedal has,
+    /// saves say they are RAM-only, and "back to the installed firmware" (IK's stock firmware on the
+    /// Pedal) is never offered. The One keeps everything as before.
+    #[test]
+    fn pedal_capabilities_follow_its_sdram_and_front_panel() {
+        let mut mgr = TonexManager::new(eframe::egui::Context::default());
+        mgr.fw_ver = Some((1, 3, 45));
+        // The One: SDRAM assumed, nothing asked.
+        assert!(!mgr.is_pedal());
+        assert!(mgr.sdram_available() && mgr.looper_supported() && mgr.freeze_supported());
+        assert!(mgr.sdram_delay_supported() && mgr.front_panel_supported());
+        assert_eq!(mgr.saved_slot_status(2), "Saved preset & FX chain to slot 3");
+        // The Pedal before its SDRAM reply, and with SDRAM down.
+        mgr.last_device_was_pedal = true;
+        for reply in [None, Some(false)] {
+            mgr.sdram_ok = reply;
+            assert!(mgr.is_pedal());
+            assert!(!mgr.sdram_available() && !mgr.looper_supported() && !mgr.freeze_supported(), "{reply:?}");
+            assert!(!mgr.sdram_delay_supported(), "435 ms OCRAM delay curve, {reply:?}");
+        }
+        assert!(!mgr.front_panel_supported());
+        let msg = mgr.saved_slot_status(0);
+        assert!(msg.contains("slot 1") && msg.contains("RAM") && msg.contains("power-off"), "{msg}");
+        // The Pedal with SDRAM up: the SDRAM features come back; the front panel stays off.
+        mgr.sdram_ok = Some(true);
+        assert!(mgr.sdram_available() && mgr.looper_supported() && mgr.freeze_supported() && mgr.sdram_delay_supported());
+        assert!(!mgr.front_panel_supported());
+        // Older firmware still gates them on the version.
+        mgr.fw_ver = Some((1, 3, 19));
+        assert!(!mgr.looper_supported() && !mgr.freeze_supported() && !mgr.sdram_delay_supported());
+        // A One that says its SDRAM is down is believed too.
+        mgr.fw_ver = Some((1, 3, 45));
+        mgr.last_device_was_pedal = false;
+        mgr.sdram_ok = Some(false);
+        assert!(!mgr.looper_supported());
+    }
+
+    #[test]
+    fn back_to_installed_firmware_is_not_offered_on_the_pedal() {
+        let mut mgr = TonexManager::new(eframe::egui::Context::default());
+        mgr.demo_connected = true;
+        mgr.fw_ver = Some((1, 3, 45));
+        mgr.fw_from_flash = Some(false);
+        assert!(mgr.can_run_installed(), "the One from RAM can go back");
+        mgr.last_device_was_pedal = true;
+        assert!(!mgr.can_run_installed(), "on the Pedal this would start IK's stock firmware");
+        mgr.apply(TonexIntent::RunInstalledFirmware);
+        assert_eq!(mgr.fw_ver, Some((1, 3, 45)), "RUN ignored on the Pedal");
     }
 
     #[test]

@@ -3193,6 +3193,24 @@ mod tests {
 
     use super::*;
 
+    /// The Pedal port answers SysEx 0x09 with 0x59 (fw main.c): SDRAM down = ok 0, free 0 and
+    /// march errors UINT32_MAX (all-ones 7-bit digits); up = ok 1 with the free byte count.
+    #[test]
+    fn sdram_status_reply_is_decoded() {
+        let down = [0xF0, 0x7D, 0x4E, 0x32, 0x59, 0x00, 0, 0, 0, 0, 0, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0xF7];
+        assert!(matches!(parse_incoming(&down),
+            Some(TonexEvent::SdramStatus { ok: false, free_bytes: 0, march_errs }) if march_errs == u32::MAX || march_errs >= 0x0FFF_FFFF));
+        // 32 MB part, 64 KB reserve, 769,024 B of delay lines and 16 KB NAM align taken.
+        let free: u32 = 0x0200_0000 - 0x1_0000 - 769_024 - 16_384;
+        let mut up = vec![0xF0, 0x7D, 0x4E, 0x32, 0x59, 0x01];
+        up.extend((0..5).map(|i| ((free >> (7 * i)) & 0x7F) as u8));
+        up.extend([0, 0, 0, 0, 0, 0xF7]);
+        assert!(matches!(parse_incoming(&up),
+            Some(TonexEvent::SdramStatus { ok: true, free_bytes, march_errs: 0 }) if free_bytes == free));
+        // Too short: ignored.
+        assert!(parse_incoming(&up[..12]).is_none());
+    }
+
     /// User request 2026-12-07: Factory ALT Mid is the compressor, as printed on the pedal (firmware
     /// v1.3.43); the label follows the pedal's firmware.
     #[test]

@@ -76,12 +76,18 @@ pub(super) fn block_meta(blk: usize) -> (&'static str, &'static str, Color32) {
 }
 
 /// Effect types the Type menu offers. Acoustic Sim (v1.3.19+) and Audio Freeze (v1.3.26+) appear offline and on compatible firmware.
+/// Shown on the TONEX Pedal port for features that need the SDRAM it does not (yet) report.
+const PEDAL_NEEDS_SDRAM: &str = "Needs SDRAM: not available on this TONEX Pedal build (the looper, Audio Freeze, NAM align / doubling and delays over 435 ms).";
+/// Shown on the TONEX Pedal port in the footswitch, knob and light settings.
+const PEDAL_NO_FRONT_PANEL: &str = "TONEX Pedal port: the pedal's knobs, footswitches A/C, display and coloured lights are not supported yet. \
+These settings are kept with the preset but do nothing on the Pedal; MIDI CC mapping works.";
+
 fn effect_categories(tonex: &TonexManager) -> Vec<usize> {
     let mut cats = ASSIGNABLE_FX_CATEGORIES.to_vec();
     if tonex.fw_ver.is_none_or(|v| v >= (1, 3, 19)) {
         cats.push(FX_ACOUSTIC);
     }
-    if tonex.fw_ver.is_none_or(|v| v >= (1, 3, 26)) {
+    if tonex.freeze_supported() {
         cats.push(FX_FREEZE);
     }
     cats
@@ -1216,6 +1222,9 @@ pub fn show_workspace(
                         tonex.show_knob_drawer = false;
                         tonex.show_looper_drawer = false;
                     }
+                } else if !tonex.front_panel_supported() {
+                    ui.add_enabled(false, egui::Label::new(RichText::new("LED: –").size(11.5)))
+                        .on_disabled_hover_text(PEDAL_NO_FRONT_PANEL);
                 } else {
                     ui.label(RichText::new("LED:").size(11.5).color(theme::MUTED));
                     for (ci, &col) in PALETTE_COLORS.iter().enumerate() {
@@ -1251,7 +1260,10 @@ pub fn show_workspace(
                     }
                 }
                 knob_menu::toolbar_button(ui, tonex);
-                if tonex.fw_ver.is_none_or(|v| v >= (1, 3, 20)) {
+                if !tonex.looper_supported() && tonex.is_pedal() {
+                    ui.add_enabled(false, egui::Button::new("Looper").frame(false))
+                        .on_disabled_hover_text(PEDAL_NEEDS_SDRAM);
+                } else if tonex.fw_ver.is_none_or(|v| v >= (1, 3, 20)) {
                     let arrow = if tonex.show_looper_drawer { "▴" } else { "▾" };
                     let (label, col) = looper_fold_label(tonex, arrow);
                     // Open, the button is filled with the selection colour: state-coloured text
@@ -1279,6 +1291,9 @@ pub fn show_workspace(
                 ui.add_space(6.0);
                 ui.separator();
                 ui.add_space(4.0);
+                if !tonex.front_panel_supported() {
+                    ui.label(RichText::new(PEDAL_NO_FRONT_PANEL).size(11.5).color(theme::WARN));
+                }
                 for line in [
                     "On the pedal: hold ALT and tap the stomp switch to change the footswitch mode. The white light shows the mode, like the dots below.",
                     "With a controller plugged into the pedal, holding ALT also binds the controller button you press to the current preset.",
@@ -1302,7 +1317,7 @@ pub fn show_workspace(
                     let ex_r = openrig_core::widgets::choice(ui, &mut mode, 2, "Extended Cycle (A/B/C…)")
                         .on_hover_text("Tap: next step of a 2..16 preset cycle, with 4-LED bank indicator · hold 0.6 s and let go: bypass · right-click: Map Key");
                     midi_menu::attach(&ex_r, Target::TonexStompMode { mode: 2 }, midi, out);
-                    if tonex.fw_ver.is_none_or(|v| v >= (1, 3, 20)) {
+                    if tonex.looper_supported() {
                         footswitch_mode_dots(ui, 3);
                         let lp_r = openrig_core::widgets::choice(ui, &mut mode, 3, "Looper")
                             .on_hover_text("Tap: record, play, or mute the selected loop · tap ALT: next loop · Volume sets loop level · right-click: Map Key");
@@ -1412,10 +1427,13 @@ pub fn show_workspace(
                 ui.add_space(6.0);
                 ui.separator();
                 ui.add_space(4.0);
+                if !tonex.front_panel_supported() {
+                    ui.label(RichText::new(PEDAL_NO_FRONT_PANEL).size(11.5).color(theme::WARN));
+                }
                 knob_menu::drawer(ui, tonex, out);
             }
 
-            if tonex.show_looper_drawer && tonex.fw_ver.is_none_or(|v| v >= (1, 3, 20)) {
+            if tonex.show_looper_drawer && tonex.looper_supported() {
                 ui.add_space(6.0);
                 ui.separator();
                 ui.add_space(4.0);
@@ -3588,7 +3606,7 @@ Saved: {}", if on { "ON" } else { "Bypassed" }),
                             cc_slider_fmt(ui, "Input Gain (CC 14)", CC_GAIN, fb.p[0], nam_input_db_fmt, midi, out);
                             fx_slider(ui, blk, 1, "Block Level", fb.p[1], nam_output_db_fmt, out);
                             fx_slider(ui, blk, 2, "Wet / Dry Mix", fb.p[2], pct_fmt, out);
-                            fx_slider(ui, blk, 3, "Align Delay", fb.p[3], nam_align_ms_fmt, out);
+                            nam_align_slider(ui, tonex, blk, fb.p[3], out);
                         } else {
                             ui.horizontal_wrapped(|ui| {
                                 if let Some(p) = &preset.nam2_capture_path {
@@ -3614,7 +3632,7 @@ Saved: {}", if on { "ON" } else { "Bypassed" }),
                             fx_slider(ui, blk, 0, "Input Gain",    fb.p[0], nam_input_db_fmt, out);
                             fx_slider(ui, blk, 1, "Output Level",  fb.p[1], nam_output_db_fmt, out);
                             fx_slider(ui, blk, 2, "Wet / Dry Mix", fb.p[2], pct_fmt, out);
-                            fx_slider(ui, blk, 3, "Align Delay",   fb.p[3], nam_align_ms_fmt, out);
+                            nam_align_slider(ui, tonex, blk, fb.p[3], out);
                         }
                     } else {
                         // Modes 1..16: Built-In 2x-Oversampled Tube/Bass Amp Model (~5% CPU!)
@@ -4514,6 +4532,15 @@ fn fx_slider_limited(
             });
         }
     });
+}
+
+/// NAM Align Delay: its delay line lives in SDRAM, so it is greyed out where the pedal has none.
+fn nam_align_slider(ui: &mut egui::Ui, tonex: &TonexManager, blk: usize, value: u8, out: &mut Vec<Intent>) {
+    ui.add_enabled_ui(tonex.sdram_available(), |ui| {
+        fx_slider(ui, blk, 3, "Align Delay", value, nam_align_ms_fmt, out);
+    })
+    .response
+    .on_disabled_hover_text(PEDAL_NEEDS_SDRAM);
 }
 
 /// Exact firmware NAM Align Delay: 0..80 = 0.00..5.00 ms fine phase align (3 samples/step);
