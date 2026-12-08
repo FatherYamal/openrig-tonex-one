@@ -63,7 +63,10 @@ pub fn show(
             ui.horizontal(|ui| {
                 let fw = tonex
                     .fw_version_label()
-                    .map(|ver| format!("ToneX One · fw {ver} · 14-Block DSP · 16 Amps · 16 Cabs"))
+                    .map(|ver| {
+                        let dev = if tonex.is_pedal() { "TONEX Pedal (OpenRig port)" } else { "ToneX One" };
+                        format!("{dev} · fw {ver} · 14-Block DSP · 16 Amps · 16 Cabs")
+                    })
                     .unwrap_or_else(|| "ToneX One not connected (plug in via USB-C)".into());
                 ui.label(small(fw));
                 if let Some(st) = &tonex.status {

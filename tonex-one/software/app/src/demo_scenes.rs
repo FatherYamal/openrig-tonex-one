@@ -119,6 +119,15 @@ pub fn apply(
     // Default: hide welcome card so non-welcome scenes stay clean.
     support.set_demo_state(true, false, None, false, false);
     ensure_connected_visuals(tonex);
+    // `OPENRIG_SHOT_PEDAL=1`: the same scene as the TONEX Pedal port sees it (no SDRAM reply yet, or
+    // `OPENRIG_SHOT_PEDAL=sdram` for a Pedal whose SDRAM came up).
+    if let Ok(p) = std::env::var("OPENRIG_SHOT_PEDAL") {
+        if !p.trim().is_empty() {
+            tonex.last_device_was_pedal = true;
+            tonex.sdram_ok = Some(p.trim().eq_ignore_ascii_case("sdram"));
+            tonex.status = Some("Connected to TONEX Pedal (OpenRig port, running from RAM)".into());
+        }
+    }
 
     match scene {
         "hero" => {

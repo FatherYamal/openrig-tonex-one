@@ -3976,9 +3976,10 @@ Saved: {}", if on { "ON" } else { "Bypassed" }),
                         &["Tape Stereo", "Ping-Pong", "Crisp Digital", "Analog BBD", "Modulated Delay", "Slapback", "4-Tap Modulated"],
                         out,
                     );
-                    let max_sync_ms = (sub_m == 5).then_some(150.0);
-                    tempo_sync_row(ui, blk, delay_sync, bpm, max_sync_ms, out);
                     let sdram_dly = tonex.sdram_delay_supported();
+                    // Slapback: 150 ms; without SDRAM (TONEX Pedal port) the OCRAM line ends at 435 ms.
+                    let max_sync_ms = if sub_m == 5 { Some(150.0) } else { (!sdram_dly).then_some(435.0) };
+                    tempo_sync_row(ui, blk, delay_sync, bpm, max_sync_ms, out);
                     let ms = move |v: u8| {
                         if sdram_dly {
                             pod_midi::tonex::delay_time_ms_sdram(sub_m, v)
@@ -4428,8 +4429,9 @@ fn tempo_sync_row(
                 shown += 1;
             }
         }
-        if max_ms.is_some() && shown == 0 {
-            ui.label(RichText::new("(BPM too slow for ≤150 ms Slapback)").size(10.5).color(theme::MUTED));
+        if let Some(cap) = max_ms.filter(|_| shown == 0) {
+            let what = if cap <= 150.0 { "≤150 ms Slapback".to_string() } else { format!("≤{cap:.0} ms without SDRAM") };
+            ui.label(RichText::new(format!("(BPM too slow for {what})")).size(10.5).color(theme::MUTED));
         }
         if s != prev {
             out.push(Intent::Tonex(TonexIntent::SetTempoSync { block: blk, subdiv: s }));

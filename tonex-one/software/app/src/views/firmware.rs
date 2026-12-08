@@ -448,8 +448,11 @@ pub fn show(
             );
 
             // ── Top Status Banner ─────────────────────────────────────────────
+            let pedal = tonex.is_pedal();
             let source_pill: Option<(String, Color32)> = if !connected {
                 None
+            } else if pedal {
+                Some(("TONEX PEDAL · RAM ONLY".into(), theme::CYAN))
             } else {
                 match (tonex.fw_from_flash, tonex.fw_installed) {
                     (Some(true), _) => Some(("INSTALLED ON FLASH".into(), theme::OK)),
@@ -528,6 +531,15 @@ pub fn show(
             );
 
             ui.add_space(6.0);
+            // TONEX Pedal port: the One's steps below are refused (app and pod-midi); show why, greyed out.
+            if pedal {
+                inline_callout(ui, theme::WARN, crate::tonex::PEDAL_FIRMWARE_STEPS_OFF);
+                ui.add_space(6.0);
+            }
+            ui.scope(|ui| {
+            if pedal {
+                ui.disable();
+            }
 
             // ── STEP 1: Test Firmware in RAM ──────────────────────────────────
             let s1_tone = if fw_ready_v24 || fw_newer {
@@ -869,6 +881,8 @@ pub fn show(
                 if !has_backup && !rescue {
                     f_resp.on_disabled_hover_text("Complete Step 2 stock backup first to unlock.");
                 }
+            });
+
             });
 
             // ── Footer ────────────────────────────────────────────────────────
