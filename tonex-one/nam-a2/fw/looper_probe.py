@@ -21,9 +21,9 @@ fails = 0
 
 def port(m):
     for i, n in enumerate(m.get_ports()):
-        if "ToneX One" in n:
+        if "ToneX One" in n or "ToneX Pedal" in n:   # the One, or the TONEX Pedal port
             return i
-    sys.exit("no ToneX One port")
+    sys.exit("no ToneX One / ToneX Pedal port")
 
 
 out, inp = rtmidi.MidiOut(), rtmidi.MidiIn()

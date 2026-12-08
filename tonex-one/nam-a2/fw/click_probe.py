@@ -44,7 +44,7 @@ QUIET = ((-0.60, -0.10), (0.45, 0.95))
 
 def find_port(midi):
     for i, name in enumerate(midi.get_ports()):
-        if NEEDLE in name:
+        if NEEDLE in name or "ToneX Pedal" in name:   # the TONEX Pedal port answers the same SysEx
             return i
     sys.exit(f"No MIDI port containing {NEEDLE!r} (is OpenRig for ToneX One still open?)")
 
