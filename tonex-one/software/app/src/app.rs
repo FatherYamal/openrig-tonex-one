@@ -151,7 +151,7 @@ impl RigModule for TonexOneRig {
             crate::flash_backup::BackupStatus::Verified { .. }
         ) && self.fw_boot.verified_backup_path.is_none()
         {
-            self.fw_boot.refresh_backup_status();
+            self.fw_boot.refresh_backup_status(self.tonex.is_pedal());
         }
         self.fw_boot.poll_sdp(self.tonex.is_connected());
         ctx.request_repaint_after(Duration::from_millis(500));
@@ -412,7 +412,7 @@ impl TonexOneRig {
             Intent::Tonex(ti) => self.tonex.apply(ti),
             Intent::ControlAction(a) => self.tonex.apply_midi_action(a),
             Intent::OpenFirmware => {
-                self.fw_boot.refresh_backup_status();
+                self.fw_boot.refresh_backup_status(self.tonex.is_pedal());
                 self.fw_boot.sdp_present = crate::sdp::is_sdp_present();
                 self.fw_boot.confirm_install = false;
                 self.fw_boot.confirm_restore = false;
@@ -451,7 +451,7 @@ impl TonexOneRig {
                     Some("Backup cancelled (read-only — nothing was written to flash).".into());
             }
             Intent::FirmwareExportBackupCopy => {
-                self.fw_boot.refresh_backup_status();
+                self.fw_boot.refresh_backup_status(self.tonex.is_pedal());
                 if let Some(src_bin) = self.fw_boot.verified_backup_path.clone() {
                     let default_name = src_bin
                         .file_name()
@@ -538,7 +538,7 @@ impl TonexOneRig {
                 self.fw_boot.confirm_install = false;
                 self.fw_boot.confirm_restore = false;
                 self.fw_boot.backup_notice = None;
-                self.fw_boot.refresh_backup_status();
+                self.fw_boot.refresh_backup_status(self.tonex.is_pedal());
                 match self.fw_boot.verified_backup_path.as_ref() {
                     Some(path) => match crate::flash_ops::validate_stock_backup_file(path) {
                         Ok(_) => {
@@ -556,7 +556,7 @@ impl TonexOneRig {
                 self.fw_boot.confirm_install = false;
                 self.fw_boot.confirm_restore = false;
                 self.fw_boot.backup_notice = None;
-                self.fw_boot.refresh_backup_status();
+                self.fw_boot.refresh_backup_status(self.tonex.is_pedal());
                 if let Some(bin_path) = self.fw_boot.verified_backup_path.clone() {
                     match crate::flash_ops::validate_stock_backup_file(&bin_path) {
                         Ok(_) => {

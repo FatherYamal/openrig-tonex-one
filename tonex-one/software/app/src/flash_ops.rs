@@ -629,13 +629,21 @@ fn run_install_worker(
 
 /// Result of 5-layer validation of an OpenRig ToneX One stock QSPI flash backup.
 pub struct ValidatedStockBackup {
+    /// The backup was made on a TONEX Pedal (sidecar `# Device:` line), not on a ToneX One.
+    /// The two share the MCU but not the flash contents: never restore one's backup to the other.
+    pub pedal: bool,
     pub data: Vec<u8>,
     pub sha256: [u8; 32],
     pub sha256_hex: String,
     pub sidecar_text: String,
 }
 
-fn parse_openrig_sidecar(text: &str) -> Result<String, String> {
+/// `# Device:` lines written by `flash_backup.rs` into a verified backup's .sha256 sidecar.
+pub const SIDECAR_DEVICE_ONE: &str = "# Device: ToneX One (MIMXRT1061)";
+pub const SIDECAR_DEVICE_PEDAL: &str = "# Device: TONEX Pedal (MIMXRT1061, master)";
+
+/// Returns the SHA-256 hex and whether the backup is a TONEX Pedal one.
+fn parse_openrig_sidecar(text: &str) -> Result<(String, bool), String> {
     let token = text
         .split_whitespace()
         .next()
@@ -645,15 +653,16 @@ fn parse_openrig_sidecar(text: &str) -> Result<String, String> {
     if token.len() < 64 || !token[..64].bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Invalid .sha256 sidecar format — refused.".into());
     }
-    let has_device = text.contains("# Device: ToneX One (MIMXRT1061)");
+    let one = text.lines().any(|l| l.trim() == SIDECAR_DEVICE_ONE);
+    let pedal = text.lines().any(|l| l.trim() == SIDECAR_DEVICE_PEDAL);
     let has_verified = text.contains("# Verified: MCU double-pass SHA-256 == PC SHA-256");
-    if !has_device || !has_verified {
+    if one == pedal || !has_verified {
         return Err(
             "The .sha256 file was not created by OpenRig's verified ToneX One backup — refused."
                 .into(),
         );
     }
-    Ok(token[..64].to_string())
+    Ok((token[..64].to_string(), pedal))
 }
 
 fn validate_stock_backup_bytes(data: &[u8]) -> Result<(), String> {
@@ -701,7 +710,7 @@ pub fn validate_stock_backup_file(bin_path: &Path) -> Result<ValidatedStockBacku
                 .unwrap_or("backup.sha256")
         )
     })?;
-    let expected_hex = parse_openrig_sidecar(&sidecar_text)?;
+    let (expected_hex, pedal) = parse_openrig_sidecar(&sidecar_text)?;
 
     let data = std::fs::read(bin_path)
         .map_err(|e| format!("Failed to read stock backup ({}): {e}", bin_path.display()))?;
@@ -718,6 +727,7 @@ pub fn validate_stock_backup_file(bin_path: &Path) -> Result<ValidatedStockBacku
     }
 
     Ok(ValidatedStockBackup {
+        pedal,
         data,
         sha256,
         sha256_hex,
@@ -739,6 +749,13 @@ fn run_restore_worker(
         "Checking FCB, IVT, OpenRig signature & SHA-256 before flashing",
     );
     let valid = validate_stock_backup_file(bin_path)?;
+    if valid.pedal != dev.is_tonex_pedal() {
+        return Err(if valid.pedal {
+            "This backup was made on a TONEX Pedal, not on this ToneX One — refused.".into()
+        } else {
+            "This backup was made on a ToneX One, not on this TONEX Pedal — refused.".into()
+        });
+    }
     let data = valid.data;
     let file_sha = valid.sha256;
     if cancel.load(Ordering::Relaxed) {
@@ -815,12 +832,33 @@ mod tests {
     }
 
     fn sidecar_for(data: &[u8]) -> String {
+        sidecar_for_device(data, SIDECAR_DEVICE_ONE)
+    }
+
+    fn sidecar_for_device(data: &[u8], device: &str) -> String {
         let hex = sha256_hex(&sha256_bytes(data));
-        format!(
-            "{hex}  tonex_one_stock_test.bin\n\
-             # Device: ToneX One (MIMXRT1061)\n\
-             # Verified: MCU double-pass SHA-256 == PC SHA-256\n"
-        )
+        format!("{hex}  stock_test.bin\n{device}\n# Verified: MCU double-pass SHA-256 == PC SHA-256\n")
+    }
+
+    #[test]
+    fn backup_sidecar_says_which_device() {
+        let good = synthetic_stock_dump();
+        let tmp = std::env::temp_dir().join(format!("openrig_backup_dev_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let bin = tmp.join("stock.bin");
+        std::fs::write(&bin, &good).unwrap();
+        std::fs::write(bin.with_extension("sha256"), sidecar_for_device(&good, SIDECAR_DEVICE_ONE)).unwrap();
+        assert!(!validate_stock_backup_file(&bin).unwrap().pedal);
+        std::fs::write(bin.with_extension("sha256"), sidecar_for_device(&good, SIDECAR_DEVICE_PEDAL)).unwrap();
+        assert!(validate_stock_backup_file(&bin).unwrap().pedal);
+        // Both device lines, or none: refused.
+        let both = format!("{SIDECAR_DEVICE_ONE}\n{SIDECAR_DEVICE_PEDAL}");
+        std::fs::write(bin.with_extension("sha256"), sidecar_for_device(&good, &both)).unwrap();
+        assert!(validate_stock_backup_file(&bin).is_err());
+        std::fs::write(bin.with_extension("sha256"), sidecar_for_device(&good, "# Device: something")).unwrap();
+        assert!(validate_stock_backup_file(&bin).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

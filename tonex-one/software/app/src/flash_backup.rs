@@ -362,7 +362,7 @@ fn save_verified_backup(info: TonexFlashInfo, data: &[u8], sha_hex: &str, pedal:
     let dir = pod_store::data_dir().join("backups");
     std::fs::create_dir_all(&dir)?;
     let stem = backup_stem(&info, sha_hex, pedal);
-    let device = if pedal { "TONEX Pedal (MIMXRT1061, master)" } else { "ToneX One (MIMXRT1061)" };
+    let device = if pedal { crate::flash_ops::SIDECAR_DEVICE_PEDAL } else { crate::flash_ops::SIDECAR_DEVICE_ONE };
     let bin_path = dir.join(format!("{stem}.bin"));
     let sha_path = dir.join(format!("{stem}.sha256"));
 
@@ -372,7 +372,7 @@ fn save_verified_backup(info: TonexFlashInfo, data: &[u8], sha_hex: &str, pedal:
 
     let sha_text = format!(
         "{sha_hex}  {stem}.bin\n\
-         # Device: {device}\n\
+         {device}\n\
          # Flash: {}\n\
          # Size: {} bytes\n\
          # ROM API: 0x{:08X}\n\

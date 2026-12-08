@@ -87,17 +87,19 @@ impl FirmwareBootState {
             risk_accepted: false,
             pending_upgrade: false,
         };
-        s.refresh_backup_status();
+        s.refresh_backup_status(false);
         s
     }
 
-    pub fn refresh_backup_status(&mut self) {
+    /// Finds the newest verified stock backup made on this kind of device (`pedal`: TONEX Pedal port,
+    /// else ToneX One). A backup of the other device never counts: it must not unlock Step 3 or Restore.
+    pub fn refresh_backup_status(&mut self, pedal: bool) {
         let dir = pod_store::data_dir().join("backups");
         let found = std::fs::read_dir(&dir).ok().and_then(|rd| {
             rd.filter_map(|e| e.ok())
                 .map(|e| e.path())
                 .filter(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("bin")))
-                .filter(|p| crate::flash_ops::validate_stock_backup_file(p).is_ok())
+                .filter(|p| crate::flash_ops::validate_stock_backup_file(p).is_ok_and(|v| v.pedal == pedal))
                 .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
         });
         self.verified_backup_path = found;
