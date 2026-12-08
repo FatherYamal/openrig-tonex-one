@@ -198,6 +198,8 @@ def sdram_record_text(sd):
         return f"SDRAM: up, {size >> 20} MB, self-test {us} us"
     what = SDRAM_STAGES.get(stage, f"stage {stage}")
     extra = f", detail 0x{detail:X}" if 7 <= stage < 0x80 else ""
+    if stage >= 0x80:
+        return f"SDRAM: boot stopped there ({what}); SEMC_INTR 0x{intr:X}. Use the default build (no --sdram)."
     return f"SDRAM: DOWN ({what}{extra}); window {size >> 20} MB, SEMC_INTR 0x{intr:X}. Audio runs without it."
 
 
