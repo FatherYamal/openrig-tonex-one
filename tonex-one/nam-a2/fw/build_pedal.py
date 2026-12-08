@@ -10,6 +10,7 @@ Toolchain: arm-none-eabi-gcc on PATH (Homebrew; no newlib needed, see pedal_sysi
   python3 build_pedal.py            # build, then boot (pedal must be in SDP mode: B held while 9 V goes on)
   python3 build_pedal.py --minimal  # audio path only (main_pedal.c), see --status
   python3 build_pedal.py --status   # read the status / fault blocks over SDP (pedal back in SDP mode)
+  --no-cold-move                    # keep the link as it was (no pedal_cold.py section moves)
 """
 import os, struct, subprocess, sys, time
 
@@ -98,8 +99,23 @@ def build():
     ld = ld.replace(old, f"SDRAM (rwx) : ORIGIN = 0x{COLD_WIN_BASE:08X}, LENGTH = 0x{COLD_WIN_SIZE:X}")
     pedal_ld = os.path.join(build_dir, "link_pedal.ld")
     open(pedal_ld, "w").write(ld)
-    print("LD openrig_pedal.elf")
-    run([GCC] + COMMON_FLAGS + ["-nostdlib", "-Wl,--gc-sections", "-T", pedal_ld] + objs + ["-o", elf])
+    # Link, then move OCRAM functions that never run before the cold copy into the ITCM cold window
+    # (pedal_cold.py proves that on the final ELF) and link again.
+    import pedal_cold
+    link = lambda: run([GCC] + COMMON_FLAGS + ["-nostdlib", "-Wl,--gc-sections", "-T", pedal_ld] + objs + ["-o", elf])
+    print("LD openrig_pedal.elf (pass 1)")
+    link()
+    if "--no-cold-move" not in sys.argv:
+        cold_now = int(subprocess.run(["arm-none-eabi-nm", elf], capture_output=True, text=True).stdout
+                       .split(" T __cold_end")[0].split()[-1], 16) - COLD_WIN_BASE
+        budget = min(COLD_WIN_SIZE, COLD_STAGING_MAX) - cold_now - pedal_cold.COLD_MARGIN
+        names, _ = pedal_cold.choose(elf, budget)
+        moved = pedal_cold.rename(objs, names)
+        print(f"cold move: {len(moved)} functions into the ITCM cold window: {', '.join(moved)}")
+        print("LD openrig_pedal.elf (pass 2)")
+        link()
+    n_hot = pedal_cold.verify(elf, min(COLD_WIN_SIZE, COLD_STAGING_MAX))
+    print(f"cold check: ok, {n_hot} functions run before the cold copy and none of them is in the window")
     syms = subprocess.run(["arm-none-eabi-nm", elf], capture_output=True, text=True).stdout.split()
     if "_start" not in syms or syms[syms.index("_start") - 2] != f"{BASE_ADDR + 0x40:08x}":
         raise SystemExit("_start is not at BASE + 0x40 (the IVT entry)")
@@ -164,6 +180,14 @@ def status():
     st = s.read_regs(STATUS_ADDR, 16)
     s.close()
     if f[0] == 0x544C4650:
+        if f[1] == 3:
+            why = {1: "host did not set the preload flag", 2: "linked for another window", 3: "bad length",
+                   4: "no COLD magic at the staging address", 5: "copy did not verify"}.get(f[6], f[6])
+            print(f"FAULT: cold blob missing ({why}); the Pedal build cannot run without it")
+            f = None
+    if f is None:
+        pass
+    elif f[0] == 0x544C4650:
         kind = {1: "CPU fault", 2: "unexpected IRQ"}.get(f[1], f[1])
         print(f"FAULT: {kind}, IPSR {f[2]} (IRQ {f[2] - 16 if f[2] >= 16 else '-'}), CFSR 0x{f[3]:08X}, "
               f"HFSR 0x{f[4]:08X}, BFAR 0x{f[5]:08X}, PC 0x{f[6]:08X}, LR 0x{f[7]:08X}")

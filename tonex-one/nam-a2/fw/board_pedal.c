@@ -154,7 +154,7 @@ void board_reboot_to_sdp(void) { board_rom_boot(0xEB110000u); }
 void board_reboot_to_flash(void) { board_rom_boot(0xEB000000u); }
 
 /* Fault record in OCRAM, below the NAM blob and above the IR pool (read it over SDP after the pedal
- * re-enumerates): magic, kind (1 fault, 2 unexpected IRQ), IPSR, CFSR, HFSR, BFAR, stacked PC, stacked LR. */
+ * re-enumerates): magic, kind (1 fault, 2 unexpected IRQ, 3 cold blob missing: PC = check 1..5), IPSR, CFSR, HFSR, BFAR, stacked PC, stacked LR. */
 #define PEDAL_FAULT_ADDR  0x2027C800u
 #define PEDAL_FAULT_MAGIC 0x544C4650u   /* "PFLT" */
 
@@ -199,20 +199,28 @@ static void cold_copy_words(volatile uint32_t *dst, const volatile uint32_t *src
     for (uint32_t i = 0; i < words; i++) dst[i] = src[i];
 }
 
+/* The Pedal build moves OCRAM code into this window (pedal_cold.py), dsp_init() and the audio path
+ * included, so a missing or bad blob must stop here: fault record kind 3, back to the ROM loader. */
+__attribute__((noreturn)) static void cold_missing(uint32_t why) {
+    uint32_t frame[8] = { 0u, 0u, 0u, 0u, 0u, 0u, why, 0u };   /* "PC" field = which check failed */
+    pedal_fault_c(frame, 3u);
+}
+
 int sdram_init(void) {
     g_cold = 0;
     volatile uint32_t *flag = (volatile uint32_t *)COLD_PRELOAD_FLAG_ADDR;
-    if (*flag != COLD_MAGIC) return 0;
+    if (*flag != COLD_MAGIC) cold_missing(1u);           /* host did not park the blob */
     *flag = 0u;
-    if ((uint32_t)(uintptr_t)&__cold_start != COLD_WIN_BASE) return 0;   /* linked for another window */
+    if ((uint32_t)(uintptr_t)&__cold_start != COLD_WIN_BASE) cold_missing(2u);   /* linked for another window */
     uint32_t words = (uint32_t)(&__cold_end - &__cold_start);
-    if (words == 0u || words > COLD_WIN_SIZE / 4u || words > COLD_STAGING_MAX / 4u) return 0;
+    if (words == 0u || words > COLD_WIN_SIZE / 4u || words > COLD_STAGING_MAX / 4u) cold_missing(3u);
     volatile uint32_t *dst = (volatile uint32_t *)COLD_WIN_BASE;
     const volatile uint32_t *src = (const volatile uint32_t *)COLD_STAGING_ADDR;
-    if (src[0] != COLD_MAGIC) return 0;
+    if (src[0] != COLD_MAGIC) cold_missing(4u);
     cold_copy_words(dst, src, words);
     __asm__ volatile("dsb\nisb" ::: "memory");
-    if (dst[0] == COLD_MAGIC && dst[words - 1u] == src[words - 1u]) g_cold = 1;
+    if (dst[0] != COLD_MAGIC || dst[words - 1u] != src[words - 1u]) cold_missing(5u);
+    g_cold = 1;
     return 0;                                               /* SDRAM itself: not available */
 }
 int sdram_ok(void) { return 0; }
