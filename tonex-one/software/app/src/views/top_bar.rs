@@ -48,6 +48,27 @@ pub fn show(
                                     .color(cpu_col),
                             );
                         } else {
+                            // No pedal to measure it: the same number worked out from the chain (r/tonex #114)
+                            let est = tonex.cpu_estimate();
+                            let pct = est.percent();
+                            let col = if pct >= 88 { theme::ERR } else if pct >= 72 { theme::WARN } else { theme::MUTED };
+                            let mut tip = format!(
+                                "Estimated: the pedal isn't connected, so this adds up what each block costs on it                                  (measured on firmware v1.3.46). Bypassed blocks cost nothing.
+
+Base  {:.0}%",
+                                pod_midi::tonex_cpu::BASE
+                            );
+                            for &(blk, eff, cost) in &est.parts {
+                                tip.push_str(&format!("
+{}  {:.0}%", cpu_part_name(blk, eff), cost));
+                            }
+                            if pct >= 95 {
+                                tip.push_str("
+
+Over ~95% the pedal can crackle: bypass a block or use one amp.");
+                            }
+                            ui.label(RichText::new(format!("≈{pct}% CPU")).monospace().size(12.0).strong().color(col))
+                                .on_hover_text(tip);
                             ui.label(RichText::new("(Offline)").size(12.0).color(theme::MUTED));
                         }
                     });
@@ -109,11 +130,40 @@ pub fn show(
                         }
                         shell.show_update_button(ui, ctx);
                         if ui
+                            .button("Stage")
+                            .on_hover_text("Stage view: full screen with the current preset, its notes and big previous / next buttons, for playing live (Esc to leave)")
+                            .clicked()
+                        {
+                            out.push(Intent::StageView(true));
+                        }
+                        if ui
                             .button("Reconnect")
                             .on_hover_text("Reconnect ToneX One USB MIDI")
                             .clicked()
                         {
                             out.push(Intent::Tonex(TonexIntent::Reconnect));
+                        }
+                        // Right to left: Redo sits right of Undo. Shortcut names as the platform
+                        // writes them (Cmd on macOS).
+                        let short = |shift: bool| {
+                            let mods = if shift { egui::Modifiers::COMMAND | egui::Modifiers::SHIFT } else { egui::Modifiers::COMMAND };
+                            ctx.format_shortcut(&egui::KeyboardShortcut::new(mods, egui::Key::Z))
+                        };
+                        let redo = tonex.redo_label();
+                        if openrig_core::icons::icon_button(ui, openrig_core::icons::Icon::Redo, redo.is_some())
+                            .on_hover_text(format!("Redo: {} ({})", redo.unwrap_or_default(), short(true)))
+                            .on_disabled_hover_text("Nothing to redo on this preset")
+                            .clicked()
+                        {
+                            out.push(Intent::Tonex(TonexIntent::Redo));
+                        }
+                        let undo = tonex.undo_label();
+                        if openrig_core::icons::icon_button(ui, openrig_core::icons::Icon::Undo, undo.is_some())
+                            .on_hover_text(format!("Undo: {} ({})", undo.unwrap_or_default(), short(false)))
+                            .on_disabled_hover_text("Nothing to undo on this preset")
+                            .clicked()
+                        {
+                            out.push(Intent::Tonex(TonexIntent::Undo));
                         }
                         let midi_router = midi.and_then(|(_, r, _)| r);
                         openrig_core::widgets::panels_menu_button_with(
@@ -174,4 +224,10 @@ pub fn show(
                 },
             );
         });
+}
+
+/// A line of the offline CPU estimate's breakdown: the block's type (its slot when that differs).
+fn cpu_part_name(blk: usize, eff: usize) -> String {
+    let kind = crate::tonex::block_category_title(eff);
+    if blk == eff { kind.to_string() } else { format!("{kind} (in {}'s slot)", crate::tonex::block_category_title(blk)) }
 }

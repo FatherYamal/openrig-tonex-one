@@ -29,7 +29,14 @@
 /* Not `.text*` / `.rodata*`: the OCRAM catch-all in link_fw.ld would grab those
  * before the SDRAM output section. long_call: a Thumb BL cannot reach SDRAM
  * from OCRAM. Callers that see this use movw/movt/blx. */
+#ifdef OPENRIG_BOARD_PEDAL
+/* TONEX Pedal: the window is the top 48 KB of ITCM (build_pedal.py), and upstream v1.4.81's control
+ * code no longer fits it at -O3 (dsp.c's cold part is 26 KB at -O3, 11 KB at -Os). Cold code is the
+ * control path (it runs from SDRAM on the One, slower than ITCM at any -O), so size it for space. */
+#define COLD_TEXT   __attribute__((section(".coldtext"), noinline, long_call, optimize("Os")))
+#else
 #define COLD_TEXT   __attribute__((section(".coldtext"), noinline, long_call))
+#endif
 #define COLD_RODATA __attribute__((section(".coldrodata")))
 #define COLD_CALL   __attribute__((long_call))
 

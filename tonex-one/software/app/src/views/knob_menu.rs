@@ -12,7 +12,7 @@ use crate::tonex::{KnobMode, TonexIntent, TonexManager};
 use eframe::egui::{self, RichText};
 use pod_midi::tonex::{
     fx_effective_block, knob_ext_label, TonexKnobMap, TonexKnobTarget, FX_ACOUSTIC, FX_CAB1,
-    FX_CAB2, FX_COMP, FX_DELAY, FX_DRIVE, FX_EQ, FX_FILTER, FX_FREEZE, FX_GATE, FX_MOD, FX_MOD2,
+    FX_CAB2, FX_COMP, FX_DELAY, FX_DRIVE, FX_EQ, FX_FILTER, FX_DRIVE2, FX_FEEDBACK, FX_FREEZE, FX_GATE, FX_MOD, FX_MOD2,
     FX_NAM1, FX_NAM2, FX_NUM_BLOCKS, FX_PITCH, FX_REVERB, KNOB_BLK_EXT, KNOB_EXT_COUNT,
     KNOB_LAYER_NAMES, KNOB_NAMES,
 };
@@ -284,8 +284,16 @@ fn default_param_labels(eff_blk: usize) -> [&'static str; 4] {
         FX_CAB1 | FX_CAB2 => ["Low Cut", "High Cut", "Cab Level", "Align Delay"],
         FX_ACOUSTIC => ["Body", "Top", "Mix", "Shimmer / Tone"],
         FX_FREEZE => ["Level", "Attack", "Release", "Tone"],
+        FX_DRIVE2 => ["Gain / Fuzz", "Treble / Bias", "Volume", "Bass / Input"],
+        FX_FEEDBACK => ["Level", "Onset", "Sensitivity", "Drift"],
         _ => ["Setting 1", "Setting 2", "Setting 3", "Setting 4"],
     }
+}
+
+/// The name of block `blk`'s setting `pidx` (0-3) while it runs `model`: the editor slider's
+/// label once a card has shown it, else the usual one for that kind of block.
+pub fn setting_label(ctx: &egui::Context, blk: usize, model: u8, pidx: usize) -> String {
+    setting_name(ctx, blk, pidx).unwrap_or_else(|| default_param_labels(fx_effective_block(blk, model))[pidx.min(3)].to_string())
 }
 
 fn param_label_for(ctx: &egui::Context, p: &Published, blk: usize, pidx: usize) -> String {

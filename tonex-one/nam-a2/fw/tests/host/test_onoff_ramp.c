@@ -68,7 +68,7 @@ int main(void) {
 
     /* Delay: Digital, ~300 ms, little feedback, mix up. Off at block 600 (0.6 s), on at 1100. */
     fx_block_t d = { 1, 2u, { 18, 20, 120, 100 } };
-    fx_set_delay_needs(fx_delay_need(&d), 0u);
+    fx_set_delay_needs(fx_delay_need(&d, 0), 0u);
     float dly_db = run(fx_process_delay_trails, &d, 600, 1100);
     printf("delay: input off and on again, third-difference peak %+.1f dB re steady playing\n", dly_db);
     CHECK(dly_db < 4.0f, "delay input switch leaves a step in the echo (%+.1f dB)", dly_db);

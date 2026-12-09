@@ -11,6 +11,7 @@
 //! - PC computes SHA-256 over the full image and requires exact match against MCU SHA-256
 //!   before saving `.bin` + `.sha256` and triggering the pedal's Victory Rainbow LED celebration!
 
+use crate::pedal_session::poll_flash;
 use pod_midi::tonex::{crc32_ieee, sha256_bytes, sha256_hex, TonexEvent, TonexFlashInfo, TonexMidi};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -168,7 +169,7 @@ fn run_backup_worker(
             .map_err(|e| format!("Failed to query flash chip: {e}"))?;
         let deadline = Instant::now() + Duration::from_millis(1200);
         while Instant::now() < deadline {
-            if let Some(TonexEvent::FlashInfo(fi)) = dev.poll_timeout(Duration::from_millis(80)) {
+            if let Some(TonexEvent::FlashInfo(fi)) = poll_flash(dev, Duration::from_millis(80))? {
                 info = Some(fi);
                 break;
             }
@@ -210,7 +211,7 @@ fn run_backup_worker(
         if cancel.load(Ordering::Relaxed) {
             return Err("Backup cancelled (read-only - nothing written to flash).".into());
         }
-        match dev.poll_timeout(Duration::from_millis(100)) {
+        match poll_flash(dev, Duration::from_millis(100))? {
             Some(TonexEvent::FlashSha256 { status, sha256 }) => {
                 if status == 2 {
                     return Err(format_sha_mismatch_error(&info, running_fw, &sha256));
@@ -233,8 +234,8 @@ fn run_backup_worker(
     let hw_sha256 = hw_sha256.ok_or_else(|| {
         if !saw_any_midi {
             "Timed out waiting for hardware SHA-256 (USB went quiet - pedal may have dropped). \
-             Try Step 1 again, then Step 2. If it keeps dropping, note the time-to-fail and JEDEC \
-             on GitHub issue #3."
+             Try Step 1 again, then Step 2. If it keeps dropping, open an issue on the OpenRig for \
+             ToneX One GitHub page with the time-to-fail and JEDEC."
                 .to_string()
         } else {
             "Timed out waiting for hardware SHA-256 (pedal still talking, but the hash reply never arrived). \
@@ -264,7 +265,7 @@ fn run_backup_worker(
             return Err("Backup cancelled (read-only — nothing written to flash).".into());
         }
 
-        if let Some(ev) = dev.poll_timeout(Duration::from_millis(60)) {
+        if let Some(ev) = poll_flash(dev, Duration::from_millis(60))? {
             if let TonexEvent::FlashChunk { ok, offset, len, crc32, data } = ev {
                 if ok && data.len() == len as usize && !data.is_empty() && crc32_ieee(&data) == crc32 {
                     let off = offset as usize;
@@ -298,14 +299,10 @@ fn run_backup_worker(
 
                         let pct = chunks_done as f32 / total_chunks.max(1) as f32;
                         let done_b = (chunks_done * CHUNK_SIZE).min(total_bytes);
-                        let elapsed = dl_started.elapsed().as_secs_f32().max(0.05);
-                        let kbps = (done_b as f32 / 1024.0) / elapsed;
-                        let rem_kb = total_bytes.saturating_sub(done_b) as f32 / 1024.0;
-                        let eta = if kbps > 1.0 { rem_kb / kbps } else { 0.0 };
                         on_progress(
                             0.08 + 0.90 * pct,
                             &format!("{summary} · {:.0}%", pct * 100.0),
-                            &format!("{kbps:.0} KB/s · ~{eta:.0}s left"),
+                            &transfer_detail(done_b, total_bytes, dl_started.elapsed().as_secs_f32()),
                         );
                     }
                 }
@@ -455,14 +452,48 @@ fn format_sha_mismatch_error(
             "Hardware double-read SHA-256 mismatch - aborted safely (read-only; flash unchanged).\n\n\
              Every FlexSPI read mode tried for this run saw differing bytes between two read passes \
              (Quad may be skipped on some chips, e.g. Winbond EF7018). \
-             Please copy the line below and paste it on GitHub issue #3:\n\n{diag}"
+             Please open an issue on the OpenRig for ToneX One GitHub page and paste the line below:\n\n{diag}"
         )
     }
+}
+
+/// The progress line under a flash transfer: KB done so far, speed and time left, e.g.
+/// "8,612 / 16,384 KB · 101 KB/s · ~78s left". KB, not MB, so it visibly counts up even
+/// through a slow stretch.
+pub(crate) fn transfer_detail(done_bytes: usize, total_bytes: usize, elapsed_s: f32) -> String {
+    let kbps = (done_bytes as f32 / 1024.0) / elapsed_s.max(0.05);
+    let rem_kb = total_bytes.saturating_sub(done_bytes) as f32 / 1024.0;
+    let eta = if kbps > 1.0 { rem_kb / kbps } else { 0.0 };
+    format!("{} / {} KB · {kbps:.0} KB/s · ~{eta:.0}s left", kb(done_bytes), kb(total_bytes))
+}
+
+/// Whole KB with thousands separators: 8818688 bytes -> "8,612".
+fn kb(bytes: usize) -> String {
+    let digits = (bytes / 1024).to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[cfg(test)]
 mod diag_tests {
     use super::*;
+
+    /// The backup shows KB done so it visibly counts up while it advances.
+    #[test]
+    fn transfer_detail_counts_kb_done() {
+        let total = 16 * 1024 * 1024;
+        assert_eq!(transfer_detail(8_818_688, total, 85.0), "8,612 / 16,384 KB · 101 KB/s · ~77s left");
+        assert_eq!(transfer_detail(0, total, 0.0), "0 / 16,384 KB · 0 KB/s · ~0s left");
+        assert_eq!(transfer_detail(999 * 1024, total, 1.0), "999 / 16,384 KB · 999 KB/s · ~15s left");
+        assert_eq!(transfer_detail(total, total, 30.0), "16,384 / 16,384 KB · 546 KB/s · ~0s left");
+        assert_eq!(kb(1_000_000 * 1024), "1,000,000");
+    }
 
     fn sample_info() -> TonexFlashInfo {
         TonexFlashInfo {

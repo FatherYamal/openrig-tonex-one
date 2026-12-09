@@ -30,7 +30,12 @@ test_nosdram_freeze.c Audio Freeze is a clean pass-through without SDRAM, and fr
 test_onoff_ramp.c     Delay / Reverb input ramps over 5 ms when the block goes off or on (Trails on, Bypass):
                       no step comes back in the echoes (OPENRIG_CLICKLESS_BLOCKS, Pedal build only).
 test_looper_32mb.c    looper memory on the Pedal's 32 MB after the other SDRAM users; not ready without SDRAM.
+test_dsp_merge.c      dsp.c where upstream v1.4.81+ meets the port: background order (switch, cab build, late
+                      NAM warm-up, tidy), a NAM switched on while warming waits unheard then fades in, the
+                      Feedbacker fades out on its own when off, the ping's CPU peak.
 app constants         the app's no-SDRAM delay curve (app/src/tonex.rs) still matches fx.c.
+Pedal SysEx / ping    main.c (not buildable on the host): the 0x04 / 0x05 filter heads handle_sysex_cmd, the
+                      controller protocol (v1.3.46) adds no 0x04 / 0x05, the ping keeps the peak at bytes 23, 24.
 dual boot constants   pedal_dualboot.h, the app (app/src/flash_ops.rs) and, when the TonexPedal checkout is
                       around this one, its loader (probe/fw/dualboot.c) and image builder agree on the layout.
 pedal_cold.py         the cold-window call-graph check, run on the last build_pedal/openrig_pedal.elf
@@ -57,6 +62,9 @@ FIRMWARE = ["cc", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-func
             "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections"]
 # Tests that include firmware .c files get the sanitiser build; the header-only Pedal tests stay -Werror.
 HEADER_ONLY = {"test_dualgain.c", "test_sdram.c", "test_cold_src.c", "test_dualboot.c"}
+# Tests that compile a whole firmware file with fakes for only what they reach: the rest stays unresolved.
+UNRESOLVED_OK = {"test_dsp_merge.c": ["-Wl,-undefined,dynamic_lookup"] if sys.platform == "darwin"
+                 else ["-Wl,--unresolved-symbols=ignore-all"]}
 
 
 def app_constants_ok():
@@ -97,6 +105,34 @@ def dualboot_constants_ok():
     return bool(ok)
 
 
+def pedal_sysex_ok():
+    """main.c (ARM asm, not built on the host): the Pedal's SysEx filter sits at the top of handle_sysex_cmd
+    (upstream v1.3.46 split handle_sysex, the gate calls it for every command), the controller protocol's
+    own commands (handle_proto_cmd) never use 0x04 / 0x05, and the ping keeps its 26 bytes with the CPU
+    peak and its switch state at 23 / 24 (the app reads them there)."""
+    src = open(os.path.join(FW, "main.c")).read()
+    proto = open(os.path.join(FW, "controller_proto.h")).read()
+    ok = True
+    m = re.search(r"static void handle_sysex_cmd\(uint8_t cmd, const uint8_t \*p, int plen\) \{\n(.*?)\n    if \(cmd == 0x01u\)",
+                  src, re.S)
+    filt = "#ifdef OPENRIG_BOARD_PEDAL" in (m.group(1) if m else "") and \
+        "if (cmd == 0x04u || cmd == 0x05u) return;\n#endif" in (m.group(1) if m else "")
+    ok &= bool(filt)
+    calls = re.findall(r"handle_sysex_cmd\(cmd, p, plen\)", src)
+    ok &= len(calls) >= 1 and "static void handle_sysex(const uint8_t *buf, int len)" in src
+    cmds = {int(v, 16) for v in re.findall(r"PROTO_CMD_\w+\s*=\s*0x([0-9A-Fa-f]+)", proto)}
+    ok &= not ({0x04, 0x05} & cmds)
+    ping = re.search(r"static void send_ping_reply\(void\) \{(.*?)\n\}", src, re.S)
+    body = ping.group(1) if ping else ""
+    fields = re.search(r"uint8_t msg\[26\] = \{(.*?)\};", body, re.S)
+    items = [l.split("/*")[0].strip() for l in fields.group(1).splitlines()] if fields else []
+    items = [x for it in items for x in it.split(",") if x.strip()] if items else []
+    ok &= len(items) == 26 and items[23].strip() == "(uint8_t)peak" and items[24].strip() == "peak_sw & 7u" \
+        and items[25].strip() == "0xF7"
+    print(("ok   " if ok else "FAIL ") + "main.c: Pedal SysEx filter (0x04, 0x05) on every path, ping 26 bytes (peak at 23, 24)")
+    return bool(ok)
+
+
 def main():
     failed = 0
     with tempfile.TemporaryDirectory() as tmp:
@@ -107,7 +143,7 @@ def main():
             cc = STRICT if name in HEADER_ONLY else FIRMWARE
             rel = os.path.relpath(src, FW)
             print(f"== {rel}")
-            r = subprocess.run(cc + [src, "-lm", "-o", exe], capture_output=True, text=True)
+            r = subprocess.run(cc + [src, "-lm", "-o", exe] + UNRESOLVED_OK.get(name, []), capture_output=True, text=True)
             if r.returncode != 0:
                 print(r.stdout + r.stderr)
                 failed += 1
@@ -117,6 +153,8 @@ def main():
     failed += subprocess.run([sys.executable, os.path.join(HERE, "test_sdram_cfg.py")]).returncode != 0
     print("== app constants")
     failed += not app_constants_ok()
+    print("== Pedal SysEx filter and ping")
+    failed += not pedal_sysex_ok()
     print("== dual boot constants")
     failed += not dualboot_constants_ok()
     elf = os.path.join(FW, "build_pedal", "openrig_pedal.elf")

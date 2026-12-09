@@ -115,13 +115,14 @@ def pre_copy_set(funcs):
     return seen
 
 
-def choose(elf, budget):
-    """Pick OCRAM functions (largest first) that may move into the cold window, within budget bytes."""
+def choose(elf, budget, ocram_hi=OCRAM_HI):
+    """Pick OCRAM functions (largest first) that may move into the cold window, within budget bytes.
+    ocram_hi: the end of OCRAM code in this ELF (build_pedal.py's pass 1 links with a roomier OCRAM)."""
     funcs, sizes, _ = analyze(elf)
     hot = pre_copy_set(funcs)
     cands = []
     for n, f in funcs.items():
-        if not (OCRAM_LO <= f["addr"] < OCRAM_HI) or n in hot or n in NEVER_MOVE or _veneer_target(n):
+        if not (OCRAM_LO <= f["addr"] < ocram_hi) or n in hot or n in NEVER_MOVE or _veneer_target(n):
             continue
         s = sizes.get(n, 0)
         if s >= 64:                      # tiny functions: veneers would eat the gain

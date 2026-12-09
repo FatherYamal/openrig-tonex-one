@@ -2,6 +2,201 @@
 
 All notable changes to **OpenRig for ToneX One** (and its bundled ARM NAM A2-Lite firmware) are documented in this file.
 
+## [v1.4.83] - 2026-12-09 (Bundled Firmware v1.3.51)
+
+### Changed
+- **Backups count up in KB.** Stock Firmware Backup, Restore Stock and Install show how much is done, e.g. **8,612 / 16,384 KB · 101 KB/s · ~78s left**, so a slow stretch still visibly moves.
+- **Click the backup's file name to see it in its folder.** It opens Explorer (Finder on macOS, the folder on Linux) with the file selected.
+
+### Fixed
+- **Backup errors no longer point to a closed GitHub issue.** They ask you to open a new issue and paste the line shown.
+
+## [v1.4.82] - 2026-12-09 (Bundled Firmware v1.3.51)
+
+### Fixed
+- **A cab IR downloaded from TONE3000 loads into the cab.** Before, a file dialog opened instead and the download wasn't used. In the TONE3000 window's **On this computer** list, an IR's button now reads **Load -> S1 Cab1** and loads it into that cab, not into a NAM block as a capture. The target buttons read **NAM 1 / Cab 1** and **NAM 2 / Cab 2**: a capture goes into the NAM block, an IR into the cab. The **Download** button says which one it fills. Long IRs still ask how to load them, and a download finishing while that question is open waits for your answer. (robbah99, #30)
+
+## [v1.4.81] - 2026-12-09 (Bundled Firmware v1.3.51)
+
+### New
+- **Choose what goes to the computer and what you hear, separately** (OUTPUT card; Gear Forum, hubula and Sascha Franck). Install firmware v1.3.51 from the Firmware page to get it.
+  - **USB to computer** (what your DAW records, Windows' "ToneX One Line Out"): Stereo amp, L amp · R dry, Stereo dry, or None. Stereo dry sends the clean guitar to amp plugins.
+  - **Headphones / line out** (what you hear): the same four. None with "Mix in computer playback" on is direct monitoring off: you hear only what the computer plays back, your plugins included.
+  - Each row has **Global / Per preset**. Presets on Global share one value: change it on any of them and they all follow. A Per preset preset keeps its own, saved with the preset. Footswitch and MIDI preset changes follow it too.
+  - Your presets sound as before: stereo wet presets start on Global (Stereo amp), and wet left / dry right presets keep that on both outputs as their own.
+
+### Fixed
+- **Looper layers stay in time with loop 1** (r/tonex, mirapibe). Install firmware v1.3.51 from the Firmware page to get it.
+  - Closing loop 2 or 3 a little late trims the take back to the cycle, as before, but the layer was then heard late by as much as you were late. Now it plays exactly where you played it.
+  - After stop all, starting the loops again put a layer recorded part-way into loop 1 back at its own start, out of time. Now every loop comes back where it belongs.
+  - Reverse and half speed now keep a loop on loop 1's beat. Turned on at any moment, the loop turns over in time, with a short crossfade so it doesn't click. A loop set to reverse while it records lines up too.
+  - The white flash on a playing loop now marks its top in time with loop 1.
+- **A new loop no longer takes on another loop's reverse, half speed, tone or level.** Every new or re-recorded loop starts forward, at normal speed, flat and at full level. With all loops selected, reverse and half speed only turn loops that hold audio. And a quick ALT + knob flick no longer also steps to the next loop, which could make the knobs set a different loop than the one you meant.
+- **The OUTPUT card lines up.** Every label sits on the same line as its buttons and menus, and each row's controls start at the same place. "Alternative PC outputs" is always below the pedal outputs.
+
+### Firmware v1.3.51
+- Looper sync (#151): a cycle-phase counter and a per-loop top frame keep every loop that is a whole number of cycles in time, also reversed or at half speed. A late close carries on from where the take ran to, stop all and restart starts every loop from its own top, and a mode change moves the read head to the nearest in-time place with an 8 ms crossfade from the old head. A take starts with fresh playback settings (record level kept), clear resets them, all-loops modes skip empty loops, and an ALT + knob mode flip ends the ALT tap at once.
+- Output modes: separate USB and headphone mixes of amp and dry, or off (per channel, ~5 ms crossfade, no clicks), each Global or per preset. SysEx SET_PARAM 37–41 (USB mode, Headphones mode, their per-preset flags, playback mix), PARAMS now carries ids 14–41. The Global values are kept in flash next to the MIDI-map LED block; a preset's choice uses its existing output byte, so the preset layout is unchanged. The internal test riff is a live switch (SET_PARAM 20 ≥ 96).
+
+## [v1.4.80] - 2026-12-09 (Bundled Firmware v1.3.50)
+
+### Fixed
+- **No more thump or click when switching presets.** Install firmware v1.3.50 from the Firmware page to get it. (#25)
+  - Switching into a preset with a NAM capture (a loud high-gain one most of all) could thump, because the capture played while it was still settling. Now it warms up out of earshot and comes in once it's ready. The second NAM block of a preset joins the same way when you turn it on.
+  - With a note ringing, switching could click when a preset had Chorus, Flanger, Rotary or Pitch on. Those effects replayed a few milliseconds of the old preset's sound before catching up. Now they start clean, and with trails on, effects placed after the Delay / Reverb keep ringing through the switch.
+  - The guitar signal fades down and back up with the output during a switch, so the new preset's amp and effects aren't hit by a full-level note.
+
+### Firmware v1.3.50
+- Preset switches warm a NAM capture up in the spare engine before it's heard, and seed the capture's DC filter, so it comes in without a step. A NAM turned on while its engine still warms up waits until it's ready. The modulation and pitch delay lines are cleared in the background during a switch, except the ones trails keep. The chain input fades with the output, and a switch takes about as long to set up as in v1.3.49.
+
+## [v1.4.79] - 2026-12-09 (Bundled Firmware v1.3.49)
+
+### Changed
+- **Undo, Redo and Panels in the top bar are icons.** Undo and Redo are curved arrows (the hover names the step, "Undo: Gain"), and Panels is a window-layout icon that turns amber while a section is hidden (the hover says how many are shown). They're drawn by OpenRig, so they look the same on Windows, macOS and Linux.
+
+## [v1.4.78] - 2026-12-09 (Bundled Firmware v1.3.49)
+
+### New
+- **Stage view: a full-screen screen for playing live.** Press **Stage** in the top bar (Esc leaves, and the window goes back to how it was). The playing preset's number and name in very large text, what the tone is made of (amp or NAM capture, cab or IR, and the tempo when a Delay or Mod is synced to it), big Gain / Bass / Mid / Treble / Volume sliders, every effect as a big on/off switch (keys 1-9 switch the first nine, and its ⚙ opens its four main settings), and the preset's notes. The big buttons along the bottom do what the pedal's footswitch does in its current mode: A/B, Cycle, Stomp Bypass, Looper or Pedalboard. Space taps, ← / → and Page Up / Page Down step (page-turner pedals work), B bypasses and T shows a big tuner. Changes work as in the editor: the preset shows UNSAVED and nothing is written until you Save. (robbah99, #27)
+- **Preset notes.** Right-click a preset > **Notes…** to write the song, capo, cues or which pickup. A preset with notes shows ✎ in the list, hovering it shows them, and Stage view shows them in large text. They're saved with the preset and its exports; nothing goes to the pedal. (robbah99, #27)
+- **Undo / redo for preset edits.** **Undo** and **Redo** next to Reconnect, or Ctrl+Z and Ctrl+Shift+Z / Ctrl+Y (Cmd on macOS). Each preset keeps its own history of up to 100 steps for the session, a whole slider drag is one step, and the hover text names the step ("Undo: Gain"). Undo takes back only what that step changed, so a knob turned on the pedal afterwards stays. Loading a capture or IR, importing, swapping presets or switching setlists clears the history, because those can't be replayed. (robbah99, #28)
+
+## [v1.4.77] - 2026-12-08 (Bundled Firmware v1.3.49)
+
+### Fixed
+- **MIDI mappings made without a controller on the computer reach the pedal, also after OpenRig restarts.** With the controller plugged into the pedal, mappings set up in OpenRig (Quick setup's "Map presets to Program Change 0-15", say) went to the pedal only if it was connected before OpenRig was closed; after an update or a firmware install they stayed in the app, and since firmware v1.3.46 has no MIDI built in, the controller did nothing. Now they wait for the pedal across restarts, and a pedal whose MIDI table is empty (a fresh firmware install) gets OpenRig's mappings as soon as it connects. A table set up elsewhere is still never replaced unless you change the mappings, and mappings made on the pedal (ALT + controller button) show up in OpenRig on every connect. (#25)
+- **Clicking an empty slot no longer fills it.** Clicking a slot you cleared (or one never filled) wrote a default preset there, so it showed "(Loaded)" and the footswitch stopped skipping it. Now nothing changes, like on the pedal, and the status says how to fill it: right-click > Save Current Rig Here. (#26)
+
+## [v1.4.76] - 2026-12-08 (Bundled Firmware v1.3.49)
+
+### New
+- **Clear Preset… empties a slot** (right-click a preset, under Save Current Rig Here). After a confirmation, the slot goes back to empty in OpenRig (no name, capture, IR or effect settings, so pushing a setlist skips it) and on the pedal, where the footswitch, Extended Cycle and next / previous skip it like a slot that was never filled. Clearing the preset that's playing moves to the next one first. Slot 1 stays, because OpenRig copies it into the slots it fills. Your capture and IR files stay on your computer. With firmware older than v1.3.49 the preset is cleared in OpenRig only and stays on the pedal until another one goes in its slot. (#26)
+
+### Firmware v1.3.49
+- A new editor command empties a preset slot (SysEx `0x4D`, answered with `0x5B`): its captures and IRs are freed and its EQ, knob, tone and 4-Tap settings go back to defaults, so a preset put there later starts clean. The installed firmware saves the change; a firmware test from RAM keeps it until power-off and writes nothing. Controllers plugged into the pedal get the preset list again, with that slot empty.
+- (v1.3.48 was withdrawn and never released.)
+
+## [v1.4.75] - 2026-12-08 (Bundled Firmware v1.3.47)
+
+### Fixed
+- **A full restore keeps every NAM capture's name.** Importing a full backup (or a shared preset or setlist) unpacked each capture as "881f6d59_3_…", so the Amp / NAM card showed a code instead of the capture's name, and accents turned into "_". Files now come back under their own names (one folder per file, so two captures with the same name never clash). Import your backup again and captures restored the old way get their names back, even when that backup was made from already-restored files.
+
+### Changed
+- **ALT colour is back in Extended Cycle's 3-light mode**, after a divider: "Cycle A: ● ● ● ● | ALT: ● ● ● …". In that mode ALT shows the preset's own colour, so you set it right there. The other Cycle modes show only the step lights.
+
+## [v1.4.74] - 2026-12-08 (Bundled Firmware v1.3.47)
+
+### Changed
+- **The toolbar's coloured dots are all one size, and the Extended Cycle row shows only the pedal's lights.** "Cycle A: ● ● ● ●" now uses the same dot and spacing as the colour swatches. The preset-colour control next to it is gone in every Extended Cycle mode (the row of eight ALT swatches in 3-light mode, the colour button in the others): beside the step lights it read as if it set them. The preset colour is set in A/B or Stomp mode, where the LED swatches are; in 3-light mode ALT still shows it on the pedal.
+
+## [v1.4.73] - 2026-12-08 (Bundled Firmware v1.3.47)
+
+### Fixed
+- **The toolbar's Cycle and LED rows line up with the buttons beside them.** In Extended Cycle, "Cycle A:" and its four lights sat about 5 px above the middle of the Footswitch button and the preset-colour dot sat 2 px below it; the LED swatches in the other modes sat slightly high too. All of them now sit on the buttons' centre line.
+
+## [v1.4.72] - 2026-12-08 (Bundled Firmware v1.3.47)
+
+### Fixed
+- **Choosing Boost / Fuzz or Feedbacker in a block's Type menu now works.** Both were in the menu (in the block's card and in the signal flow's right-click menu) since v1.4.66, but picking them did nothing. A test now picks every type the menu offers on every slot, so a menu entry that does nothing can't ship again.
+
+## [v1.4.71] - 2026-12-08 (Bundled Firmware v1.3.47)
+
+### Changed
+- **Menus list their entries A to Z.** The effect Type menu (in the block's card and in the signal flow's right-click menu) runs from Acoustic Sim to Stereo Reverb, and the mic menus from AKG C414 to Shure SM7B. The amp and cabinet menus keep their groups (Clean & Blues, British Crunch, High-Gain & Metal, Bass, 4x12, 2x12 & 1x12…), with the NAM capture and the custom IR still on top, and list the models A to Z within each group.
+
+## [v1.4.70] - 2026-12-08 (Bundled Firmware v1.3.47)
+
+### Changed
+- **"Blocks: Active Only · All" moved to its own line above the signal flow**, left, in the empty strip under the toolbar. The title row ("Split A/B · SIGNAL FLOW") stays uncluttered, and the switch no longer shifts when the window gets narrower. The signal flow sits only a few pixels lower than before.
+
+(v1.4.69 was withdrawn the same day and never released.)
+
+## [v1.4.68] - 2026-12-08 (Bundled Firmware v1.3.47)
+
+### New
+- **MMC transport buttons can be mapped, so a Line 6 FBV MkII works out of the box.** Some controllers send MIDI Machine Control (Play, Stop, Rewind, Fast Forward…) instead of notes or CCs. A factory-fresh FBV Shortboard MkII sends CC 64 on A, but Play, Stop, Rewind and Fast Forward on B, C, D and Tap, and before, those four did nothing. Now **Learn MIDI** picks them up, **Assign MIDI manually** has an "MMC" kind with the command list, and the mapping is stored on the pedal (firmware v1.3.47) so it works without the computer, plugged into the pedal or from the computer. An MMC command is a press with no release, so it works like a Program Change: it flips on/off functions, no tap or hold. ALT + an MMC button on the pedal binds it to the current preset. With older firmware OpenRig runs these mappings itself and marks them app only.
+
+### Firmware v1.3.47
+- MMC commands from a controller plugged into the pedal or from the computer go through the MIDI map (map entry type 4).
+- Safer early boot: while the memory code is still starting, only OpenRig's exact "reboot to SDP" message (`F0 7D 4E 32 7F 53 44 50 F7`) restarts the pedal into firmware update mode. Before, any SysEx with the same 4 bytes at the same place did, whoever sent it.
+
+## [v1.4.67] - 2026-12-08 (Bundled Firmware v1.3.46)
+
+### New
+- **Learning a button that's already assigned asks what to do.** Before, Learn MIDI on a button or CC that already ran something added the new function next to it, and to swap it you had to clear the old mapping first. Now OpenRig asks: **Replace** (the default, Enter), **Add: run both**, **Tap: new · Hold: old** (when the button runs one thing), or Cancel. Nothing changes until you pick. **Assign MIDI manually** asks the same way: **Replace** or **Add: both run**.
+- **Signal flow: "Blocks: Active Only · All".** A switch on the right of the signal flow title hides the blocks that are off, so the chain shows only what you hear. The block you have selected stays, and "All (7 off)" says how many are hidden. OpenRig remembers your choice.
+
+### Fixed
+- Screenshot runs (`OPENRIG_SHOT`) never write your saved window layout (zoom, divider, folded panels).
+
+## [v1.4.66] - 2026-12-08 (Bundled Firmware v1.3.46)
+
+### ⚠ Breaking change: MIDI does nothing until you map it
+With firmware v1.3.46 the pedal no longer has any MIDI built in. Before, any MIDI controller (on the computer or plugged into the pedal) could control it without being set up, on any channel: Program Change 0-15 picked presets 1-16, and a fixed chart of CC 14-36 set the knobs and settings. That chart also clashed with mappings people made themselves (#121). Now a controller does only what you map, and every mapping shows its tag in the app. OpenRig itself talks to the pedal in SysEx only, so every CC, note and Program Change on every channel is yours to use.
+
+**If you used the old chart or Program Changes, map them again** in one of three ways:
+- **Quick setup**, in the MIDI pill at the top: "Map presets to Program Change 0-15" and "Restore the classic CC chart (CC 14-36)", on the channel you pick. "What it maps" lists every mapping before you apply it. A function you already mapped keeps its mapping.
+- **Learn MIDI…** or **Assign MIDI manually…** on any preset, knob, block or button (right-click).
+
+What used to be built in, so you can check it or set it up by hand:
+
+| Message | Did |
+|---|---|
+| Program Change 0-15 | Preset 1-16 |
+| CC 14 | Gain (0-127) |
+| CC 15 | Bass (0-127) |
+| CC 16 | Mid (0-127) |
+| CC 17 | Treble (0-127) |
+| CC 18 | Volume (0-127) |
+| CC 19 | Bypass (64-127 bypassed, 0-63 playing) |
+| CC 20 | Output (0-31 stereo wet, 32-95 wet left / dry right) |
+| CC 21 | Preset colour (0-7) |
+| CC 22 | USB reamp (64-127 on) |
+| CC 23 | Volume follows the knob (64-127 on) |
+| CC 24 | Headphone boost (0-127) |
+| CC 25 | Input trim (0-127) |
+| CC 26 | Footswitch mode (0-29 A/B, 30-59 Stomp, 60-87 Extended Cycle, 88-113 Looper, 114-127 Pedalboard) |
+| CC 27 | A/B preset A (0-15 = preset 1-16) |
+| CC 28 | A/B preset B (0-15 = preset 1-16) |
+| CC 29 | Trails (64-127 on) |
+| CC 30 | Tuner (64-127 on) |
+| CC 31 | 3-second hold (64-127 on) |
+| CC 32 | Mute while tuning (64-127 on) |
+| CC 33 | Audio Freeze trigger (64-127 pressed) |
+| CC 34 | 3-second hold does (0-63 tuner, 64-127 bypass) |
+| CC 35 | Pedalboard focus (block 0-13) |
+| CC 36 | Delay Kill Dry (64-127 on) |
+
+The pedal also stopped sending CCs and Program Changes to the computer when you change something on it: software that listened to those (a DAW, a script) will hear nothing from v1.3.46 on. OpenRig v1.4.66 still works with older firmware the old way, until you update it.
+
+### New: MIDI
+- **Assign MIDI manually…** in every right-click menu, also with no controller connected: CC, note or Program Change, channel 1-16 or any channel, toggle or follow the value (latching and momentary switches), and what your controller has to send. (r/tonex)
+- **One button, several functions**: map the same CC, note or Program Change to more than one function and they all run, on the computer and on the pedal. The dialog warns "Also runs Tuner: both will run", and "Replace it instead" makes it run only the new one. A mapping on "any channel" and one on the exact channel both fire. MIDI Learn adds the same way and says what else the button runs.
+- **Quick setup** in the MIDI pill: presets on Program Change 0-15, or the classic CC chart, on any channel (see above).
+- **Tap or hold on one button**: a key or MIDI button can do one thing on a tap and another when you hold it 0.6 s, the same hold time as the footswitch. For example, hold a MIDI stomp for the tuner and tap it for tap tempo (tap tempo is app-only, so that half needs OpenRig running). Right-click anything and pick **Map Key for Hold…** or **Learn MIDI for Hold…**, or choose "Runs on: Tap / Hold" in Assign MIDI manually. The tap runs when you let go, the hold runs while you're still holding. It works for computer keys, controllers on the computer and controllers plugged into the pedal (the pedal times those itself).
+- **Send to controller displays**, in the MIDI pill: sends the preset name, its number, the setlist name and the on/off state of mapped buttons to any MIDI output, for controllers with a little display or lights. Nothing is built in for one brand: you write each message the way your controller's manual describes it (hex bytes with `{name:16}`, `{num}`, `{num1}`, `{setlist:12}`), see the exact bytes as you type, and press Test. Only changes are sent, and everything is sent again when the controller comes back. Note that some controllers only send MIDI over USB and ignore what they receive.
+- **An open protocol for controllers that plug into the pedal's USB port**, like the ESP32 touchscreen boards from the TonexOneController project: they can now pick presets with their names, set the knobs and settings, switch effect blocks and their settings, and show the tuner, meters and looper, all in SysEx. The protocol is documented and stays stable across firmware updates (`docs/sysex-protocol.md`, with every effect and its settings in `sysex-catalog.json`). OpenRig writes your preset names to the pedal when you save or rename, so a controller shows the same names. (r/tonex, The Gear Forum)
+- **Controllers plugged in while OpenRig runs are picked up** within 2 seconds, and an unplugged controller is noticed. The app no longer waits for a slow USB MIDI driver when it opens a controller.
+
+### New: effects and sound
+- **4-Tap delay with its own time, level, pan and feedback on every tap**: a timeline of the four taps against the delay time, drag a tap sideways for its time and up or down for its level, its colour shows the pan; Sync or Free, and back to the original taps in one click. Saved with the preset. (u/this_is_me_drunk)
+- **Boost / Fuzz effect type**: an RC Booster style clean boost (gain, bass, treble) and a Fuzz Face style fuzz in germanium and silicon (fuzz, bias, volume, and Input, which cleans up like a guitar's volume knob). Six new factory presets. (u/rvsrene)
+- **Feedbacker effect type**: amp-style feedback that blooms out of a held note, at the fundamental, an octave, an octave and a fifth or two octaves, on its own (Auto) or on a button (Hold), with level, onset, sensitivity and drift. Six new factory presets. (r/tonex)
+
+### New: looper and pedal
+- **Looper: reverse and half speed** per loop, from the loop cards, a key or a MIDI button (also following a latching switch), and on the pedal: hold ALT and turn Bass / Mid, for the selected loop or every loop with All selected. (r/tonex)
+- **Extended Cycle: three lights plus the preset's colour on ALT**, and the preset colour is always one click away in the other cycle modes.
+
+### New: in the app
+- **CPU estimate without the pedal**: offline, the top bar shows what the chain on screen would cost on the pedal ("~54% CPU (Offline)"), with each block's share on hover, so you can build presets that fit before you plug in. (r/tonex)
+
+### Fixed
+- **The app's own commands are refused from anything that doesn't say it's OpenRig**, so a controller or a stray script can't start a firmware install, a flash backup or a preset upload by mistake. OpenRig and its scripts declare themselves as before.
+- **A pedal button mapped on the pedal (ALT + button) no longer overwrites other functions on that button**: it now changes only that button's preset.
+- **A real Note Off now counts as a release** on the pedal, so hold and "follow the value" mappings work with controllers that send Note Off instead of Note On with velocity 0.
+- **Noise at power-on, and a burst when switching into a preset with a delay**: the long delay lines now start silent instead of playing whatever the pedal's memory held after power-up, which then died away through the feedback. (#25, r/tonex)
+- **Less reverb hiss, and true delay and reverb tails**: the reverb tanks and delay lines keep their signal in higher precision, so the reverb's noise floor drops from about -80 to -89 dBFS.
+
 ## [v1.4.65] - 2026-12-07 (Bundled Firmware v1.3.45)
 
 Everything since the last published release, v1.4.33 (firmware v1.3.18). v1.4.34 to v1.4.64 were test builds and were not published. Names in brackets asked for it: GitHub issue numbers, r/tonex users (u/) and The Gear Forum thread #43 (laxu).

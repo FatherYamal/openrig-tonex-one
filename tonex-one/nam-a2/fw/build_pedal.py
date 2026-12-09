@@ -31,6 +31,7 @@ NAMB_PATH = os.path.join(ROOT_DIR, "deps", "tone3000-embedded", "weights", "a2li
 FMAXF_H   = os.path.join(ROOT_DIR, "bench", "inline_fmaxf.h")
 LINK_LD   = os.path.join(SCRIPT_DIR, "link_fw.ld")
 OCRAM_IMAGE_MAX = 0x21800
+PASS1_OCRAM_LEN = 0x30000   # pass 1 only (see build()): the final link keeps OCRAM_IMAGE_MAX
 STATUS_ADDR, FAULT_ADDR = 0x2027C900, 0x2027C800
 SDRAM_REC_ADDR, SDRAM_REC_MAGIC = 0x2027C880, 0x52445350   # sdram_pedal.c boot record ("PSDR")
 SDRAM_BUILD = "--sdram" in sys.argv
@@ -60,7 +61,8 @@ SOURCES = [
     ("cold_stub.c",   D("cold_stub.c"),   ["-Os"]),
     ("codec_pedal.c", D("codec_pedal.c"), ["-O2"]),
     ("usb_dev.c",     D("usb_dev.c"),     ["-Os"]),
-    ("fx.c",          D("fx.c"),          ["-O3", "-ffast-math"]),
+    ("controller_proto.c", D("controller_proto.c"), ["-Os", "-fno-tree-switch-conversion"]),
+    ("fx.c",          D("fx.c"),          ["-O3", "-ffast-math", "-mfp16-format=ieee"]),  # half-float delay / reverb storage
     ("comp.c",        D("comp.c"),        ["-O2", "-ffast-math"]),
     ("amp_sim.c",     D("amp_sim.c"),     ["-O3", "-ffast-math"]),
     ("cab_ir.c",      D("cab_ir.c"),      ["-O3", "-ffast-math"]),
@@ -69,6 +71,7 @@ SOURCES = [
     ("freeze.c",      D("freeze.c"),      ["-O3", "-ffast-math"]),
     ("acoustic.c",    D("acoustic.c"),    ["-O3", "-ffast-math"]),
     ("looper.c",      D("looper.c"),      ["-Os"]),
+    ("feedback.c",    D("feedback.c"),    ["-O2", "-ffast-math"]),
     ("nam_loader.c",  D("nam_loader.c"),  ["-Os"]),
     ("namb_reader.c", os.path.join(ENG, "namb", "namb_reader.c"), ["-Os"]),
     ("nam_a2lite.c",  os.path.join(ENG, "engines", "cortex-m7", "a2lite", "nam_a2lite.c"),
@@ -108,17 +111,26 @@ def build():
     ld = ld.replace(old, f"SDRAM (rwx) : ORIGIN = 0x{COLD_WIN_BASE:08X}, LENGTH = 0x{COLD_WIN_SIZE:X}")
     pedal_ld = os.path.join(build_dir, "link_pedal.ld")
     open(pedal_ld, "w").write(ld)
+    # Pass 1 only feeds pedal_cold.choose(): a roomier OCRAM (USB DMA moved out of its way) so it links
+    # even when the code still has to move into the cold window to fit (upstream v1.4.81+).
+    old_oc, old_usb = "OCRAM (rwx) : ORIGIN = 0x20220000, LENGTH = 0x21800", "USBDMA(rwx) : ORIGIN = 0x20241800"
+    if old_oc not in ld or old_usb not in ld:
+        raise SystemExit("link_fw.ld changed shape: update the Pedal pass-1 linker-script patch")
+    pass1_ld = os.path.join(build_dir, "link_pedal_pass1.ld")
+    open(pass1_ld, "w").write(ld.replace(old_oc, f"OCRAM (rwx) : ORIGIN = 0x20220000, LENGTH = 0x{PASS1_OCRAM_LEN:X}")
+                                .replace(old_usb, f"USBDMA(rwx) : ORIGIN = 0x{0x20220000 + PASS1_OCRAM_LEN:08X}"))
     # Link, then move OCRAM functions that never run before the cold copy into the ITCM cold window
     # (pedal_cold.py proves that on the final ELF) and link again.
     import pedal_cold
-    link = lambda: run([GCC] + COMMON_FLAGS + ["-nostdlib", "-Wl,--gc-sections", "-T", pedal_ld] + objs + ["-o", elf])
+    link = lambda ld_path=pedal_ld: run([GCC] + COMMON_FLAGS + ["-nostdlib", "-Wl,--gc-sections", "-T", ld_path]
+                                        + objs + ["-o", elf])
     print("LD openrig_pedal.elf (pass 1)")
-    link()
+    link(pedal_ld if "--no-cold-move" in sys.argv else pass1_ld)
     if "--no-cold-move" not in sys.argv:
         cold_now = int(subprocess.run(["arm-none-eabi-nm", elf], capture_output=True, text=True).stdout
                        .split(" T __cold_end")[0].split()[-1], 16) - COLD_WIN_BASE
         budget = min(COLD_WIN_SIZE, COLD_STAGING_MAX) - cold_now - pedal_cold.COLD_MARGIN
-        names, _ = pedal_cold.choose(elf, budget)
+        names, _ = pedal_cold.choose(elf, budget, ocram_hi=0x20220000 + PASS1_OCRAM_LEN)
         moved = pedal_cold.rename(objs, names)
         print(f"cold move: {len(moved)} functions into the ITCM cold window: {', '.join(moved)}")
         print("LD openrig_pedal.elf (pass 2)")
