@@ -3530,10 +3530,12 @@ impl TonexManager {
         !self.is_pedal()
     }
 
-    /// Status line after a preset save. The Pedal port keeps presets in RAM only.
+    /// Status line after a preset save. The firmware writes presets to flash only when OpenRig is
+    /// installed there (on the TONEX Pedal: its dual boot slot); a Pedal running a RAM-only OpenRig
+    /// (`build_pedal.py`) keeps the save in RAM until power-off.
     pub fn saved_slot_status(&self, slot: u8) -> String {
-        if self.is_pedal() {
-            format!("Saved to slot {} in the pedal's RAM only: the TONEX Pedal port loses it at power-off", slot + 1)
+        if self.is_pedal() && !self.openrig_installed() {
+            format!("Saved to slot {} in the pedal's RAM only: OpenRig isn't installed, so it is lost at power-off", slot + 1)
         } else {
             format!("Saved preset & FX chain to slot {}", slot + 1)
         }
@@ -6723,7 +6725,7 @@ mod preset_data_tests {
     }
 
     /// TONEX Pedal port: features that need SDRAM or the front panel follow what the pedal has,
-    /// saves say they are RAM-only, and "back to the installed firmware" (IK's stock firmware on the
+    /// saves say they are RAM-only unless OpenRig is installed, and "back to the installed firmware" (IK's stock firmware on the
     /// Pedal) is never offered. The One keeps everything as before.
     #[test]
     fn pedal_capabilities_follow_its_sdram_and_front_panel() {
@@ -6743,8 +6745,29 @@ mod preset_data_tests {
             assert!(!mgr.sdram_delay_supported(), "435 ms OCRAM delay curve, {reply:?}");
         }
         assert!(!mgr.front_panel_supported());
-        let msg = mgr.saved_slot_status(0);
-        assert!(msg.contains("slot 1") && msg.contains("RAM") && msg.contains("power-off"), "{msg}");
+        // Saves: RAM-only while OpenRig only runs in RAM (or before the pedal says what is in flash),
+        // flash once it is installed (started from flash, or a RAM test over an installed OpenRig).
+        let ram_only = |mgr: &TonexManager| {
+            let msg = mgr.saved_slot_status(0);
+            assert!(msg.contains("slot 1"), "{msg}");
+            msg.contains("RAM") && msg.contains("power-off")
+        };
+        for (from_flash, installed, ram) in [
+            (None, None, true),
+            (Some(false), None, true),
+            (Some(false), Some(tonex::InstalledFirmware::NotInstalled), true),
+            (Some(false), Some(tonex::InstalledFirmware::Unknown), true),
+            (Some(false), Some(tonex::InstalledFirmware::Different), false),
+            (Some(false), Some(tonex::InstalledFirmware::Same), false),
+            (Some(true), Some(tonex::InstalledFirmware::Same), false),
+        ] {
+            mgr.fw_from_flash = from_flash;
+            mgr.fw_installed = installed;
+            assert_eq!(ram_only(&mgr), ram, "{from_flash:?} {installed:?}");
+        }
+        assert_eq!(mgr.saved_slot_status(2), "Saved preset & FX chain to slot 3");
+        mgr.fw_from_flash = None;
+        mgr.fw_installed = None;
         // The Pedal with SDRAM up: the SDRAM features come back; the front panel stays off.
         mgr.sdram_ok = Some(true);
         assert!(mgr.sdram_available() && mgr.looper_supported() && mgr.freeze_supported() && mgr.sdram_delay_supported());
