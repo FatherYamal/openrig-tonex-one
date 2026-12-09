@@ -236,6 +236,14 @@ int qspi_ro_init(qspi_ro_info_t *out_info) {
     if ((jedec[0] == 0xEFu || jedec[0] == 0xC8u) && g_sr[1] != 0xFFu && ((g_sr[1] & 0x02u) == 0u)) {
         (void)qspi_ro_set_mode(QSPI_MODE_1BIT_FAST);
     }
+#ifdef OPENRIG_BOARD_PEDAL
+    /* TONEX Pedal (W25Q128JV, QE=1): after a boot from flash, Quad AHB reads return 0xFF in byte 3 of every
+     * word (RAM boots read fine; the One's SHA path saw Quad+AHB fail on this part too). 1-1-1 Fast Read
+     * reads correctly in both cases, and erase / program / preset saves work in it (tested on the Pedal). */
+    else if (jedec[0] == 0xEFu) {
+        (void)qspi_ro_set_mode(QSPI_MODE_1BIT_FAST);
+    }
+#endif
 
     g_info.openrig_installed = (uint8_t)qspi_is_openrig_installed();
 
