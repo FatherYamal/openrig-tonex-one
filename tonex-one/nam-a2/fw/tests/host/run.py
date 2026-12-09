@@ -22,6 +22,8 @@ test_dualboot.c       the dual boot decisions (pedal_dualboot.h): flash layout, 
                       which reads go around IK's BEE, and the payload header check.
 test_nosdram_fx.c     delay time curve without SDRAM (40..435 ms) and with it (20..2000 ms), and the app's
                       tempo-sync inverse for the former.
+test_cab_background.c a built-in cab needed outside a preset switch (live CAB model change) is built in background
+                      slices, never inside cab_ir_process; the result equals the old synchronous load.
 test_ocram_delay.c    the delay line without SDRAM (shared OCRAM line): a delay starting after a reset or a
                       tidy clears nothing inside the audio block, no old echo is ever gained (random walk).
 test_nosdram_freeze.c Audio Freeze is a clean pass-through without SDRAM, and freezes with it.

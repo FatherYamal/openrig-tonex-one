@@ -175,6 +175,13 @@ static uint8_t blk_prime_blocks(uint8_t blk, uint8_t cat) {
     return 0u;
 }
 
+/* A CAB block whose unit is building its cab in the background (cab_ir.h). */
+static int blk_cab_building(uint8_t blk) {
+    if (blk == FX_CAB1) return cab_ir_unit_building(0);
+    if (blk == FX_CAB2) return cab_ir_unit_building(1);
+    return 0;
+}
+
 static void blk_on_snap(const fx_block_t *fx) {
     for (int b = 0; b < FX_NUM_BLOCKS; b++) {
         g_blk_on[b]    = fx[b].enabled ? 1.0f : 0.0f;
@@ -1189,6 +1196,11 @@ int dsp_background_step(void) {
         commit_run(t0);
     } else if (g_sw_state == SW_PREWARM) {
         prewarm_run(t0);
+#ifdef OPENRIG_CLICKLESS_BLOCKS
+    } else if (cab_ir_building()) {
+        (void)cab_ir_switch_step(); /* a cab needed outside a switch: one slice (<= ~0.25 ms) */
+        return 1;
+#endif
     } else {
         return fx_background_step(SW_DLY_TIDY_SAMPLES);
     }
@@ -2309,10 +2321,15 @@ static void run_single_block(uint8_t blk, float bl[DSP_BLOCK_SIZE], float br[DSP
                     tgt = 0.0f;                                          /* out on the old one first */
                 }
             }
-            if (g_blk_on[blk] != tgt || (tgt > 0.0f && g_blk_prime[blk] > 0u)) {
+            int cab_wait = blk_cab_building(blk);
+            if (g_blk_on[blk] != tgt || (tgt > 0.0f && (g_blk_prime[blk] > 0u || cab_wait))) {
                 fx_block_t aud = *fb;
                 aud.model = g_blk_model[blk];
-                if (tgt > 0.0f && g_blk_prime[blk] > 0u) {
+                if (tgt > 0.0f && cab_wait) {
+                    /* its cab is being built in the background: wait unheard, then fill it again */
+                    g_blk_prime[blk] = blk_prime_blocks(blk, 0u);
+                    tgt = 0.0f;
+                } else if (tgt > 0.0f && g_blk_prime[blk] > 0u) {
                     g_blk_prime[blk]--;
                     tgt = 0.0f; /* runs, unheard, to fill its memory */
                 }

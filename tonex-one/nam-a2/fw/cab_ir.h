@@ -119,6 +119,14 @@ void cab_ir_load_builtin(int unit, uint8_t model);
 void cab_ir_switch_begin(int unit, const cab_mic_cfg_t *cfg, uint8_t fx_model);
 /* One slice of the queued builds (~0.25 ms at most); returns 1 when nothing is left. */
 int  cab_ir_switch_step(void);
+#ifdef OPENRIG_CLICKLESS_BLOCKS
+/* TONEX Pedal: a built-in cab needed outside a preset switch (its model changed live, e.g. the app
+ * writing the active slot) is built the same way, by cab_ir_switch_step from dsp_background_step,
+ * never inside an audio block (that synthesis took the block to >= 127 % DSP CPU). While a unit
+ * builds, cab_ir_process passes the audio through and the block's crossfade (dsp.c) waits, unheard. */
+int  cab_ir_building(void);          /* any unit */
+int  cab_ir_unit_building(int unit);
+#endif
 
 /* Process 48-sample stereo block through Cab unit (0=CAB1, 1=CAB2):
  *   b->model: 0=Custom .wav IR, 1..16=Built-in Cab + Dual-Mic Studio Positioning

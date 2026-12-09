@@ -760,6 +760,31 @@ void cab_ir_switch_begin(int unit, const cab_mic_cfg_t *cfg, uint8_t fx_model) {
     e->build_pos = 0u;
 }
 
+#ifdef OPENRIG_CLICKLESS_BLOCKS
+int cab_ir_unit_building(int unit) {
+    return (unit >= 0 && unit < (int)CAB_NUM_UNITS && g_cab[unit].build_model) ? 1 : 0;
+}
+
+int cab_ir_building(void) {
+    for (uint32_t u = 0u; u < CAB_NUM_UNITS; u++) if (g_cab[u].build_model) return 1;
+    return 0;
+}
+
+/* 1 while `unit` is not ready to play block model `fx_model`: a build is under way, or this starts
+ * one (the same choice cab_ir_process made when it loaded the cab itself, see builtin_needed). */
+static int request_builtin(int unit, uint8_t fx_model) {
+    cab_engine_t *e = &g_cab[unit];
+    if (e->build_model) return 1;
+    uint8_t m = builtin_needed(e, fx_model, 0);
+    if (!m) return 0;
+    if (unit == 0) set_layout(0u);
+    /* The scratch IR is shared: a build in slices under way starts its synthesis again */
+    for (uint32_t u = 0u; u < CAB_NUM_UNITS; u++) g_cab[u].build_pos = 0u;
+    e->build_model = m;
+    return 1;
+}
+#endif
+
 int cab_ir_switch_step(void) {
     for (uint32_t u = 0u; u < CAB_NUM_UNITS; u++) {
         cab_engine_t *e = &g_cab[u];
@@ -865,6 +890,9 @@ void cab_ir_process(int unit, float l[48], float r[48], const fx_block_t *b) {
     cab_engine_t *e = &g_cab[unit];
     if (e->nparts == 0u) return; /* unit 1 while unit 0 runs a long IR: audio passes through */
 
+#ifdef OPENRIG_CLICKLESS_BLOCKS
+    if (request_builtin(unit, b->model)) return; /* built in the background: passes through meanwhile */
+#else
     uint8_t want_model = (b->model < CAB_NUM_MODELS) ? b->model : CAB_MODEL_MESA_412_V30;
     if (want_model == CAB_MODEL_CUSTOM) {
         if (!e->custom_active && !e->has_custom && e->loaded_model != CAB_MODEL_MESA_412_V30) {
@@ -873,6 +901,7 @@ void cab_ir_process(int unit, float l[48], float r[48], const fx_block_t *b) {
     } else if (e->loaded_model != want_model || e->custom_active) {
         cab_ir_load_builtin(unit, want_model);
     }
+#endif
 
     for (uint32_t i = 0u; i < CAB_PART_LEN; i++) {
         g_time_out[i] = 0.5f * (l[i] + r[i]);
