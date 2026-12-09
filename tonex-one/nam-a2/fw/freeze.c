@@ -9,6 +9,16 @@ extern void *memset(void *dst, int c, size_t n);
 #define FREEZE_GRAIN_LEN 7200u /* 150 ms seamless overlap-add grain @ 48 kHz */
 #define FREEZE_HALF_GRAIN (FREEZE_GRAIN_LEN / 2u)
 #define FREEZE_STEREO_OFF 317u
+/* Snapshot copy per audio block. The ring and the snapshot are in SDRAM, uncached (D-cache off):
+ * copying the whole 150 ms grain inside one 1 ms block took the TONEX Pedal to a 127 % CPU block
+ * at every freeze (probe/cpu_spike.py freeze, 2026-12-10). The Pedal copies 480 samples per block
+ * (15 blocks, 15 ms before the freeze starts; the ring writer reaches the oldest uncopied sample only
+ * after (8192 - 7200) / 48 = 20 blocks). The One keeps the one-block copy. */
+#ifdef OPENRIG_BOARD_PEDAL
+#define FREEZE_SNAP_CHUNK 480u
+#else
+#define FREEZE_SNAP_CHUNK FREEZE_GRAIN_LEN
+#endif
 
 static int16_t *g_ring_l = 0;
 static int16_t *g_ring_r = 0;
@@ -26,6 +36,9 @@ static volatile uint8_t g_trig_edge    = 0u;
 static uint8_t          g_frozen       = 0u;
 static uint8_t          g_last_mode    = 0u; /* 0 = Latch, 1 = Momentary */
 static uint8_t          g_has_snap     = 0u;
+static uint8_t          g_capturing    = 0u;
+static uint32_t         g_snap_start   = 0u;
+static uint32_t         g_snap_fill    = 0u;
 
 static inline int16_t frz_f_to_q15(float x) {
     if (x > 0.999f)  x = 0.999f;
@@ -58,16 +71,30 @@ static inline float frz_exp2(float x) {
     return p * sc.f;
 }
 
-static void capture_snapshot(void) {
-    if (!g_ring_l || !g_snap_l) return;
-    uint32_t start = (g_wr - FREEZE_GRAIN_LEN) & FREEZE_RING_MASK;
-    for (uint32_t i = 0; i < FREEZE_GRAIN_LEN; i++) {
-        uint32_t idx = (start + i) & FREEZE_RING_MASK;
+/* The snapshot is the 150 ms before the trigger block: start it here, copy it in capture_step(). */
+static void capture_begin(void) {
+    g_snap_start = (g_wr - FREEZE_GRAIN_LEN) & FREEZE_RING_MASK;
+    g_snap_fill = 0u;
+    g_capturing = 1u;
+}
+
+/* Copies the next FREEZE_SNAP_CHUNK samples, oldest first. 1 = the snapshot just became complete
+ * (playback restarts at its start). Runs before this block's ring writes, as the one-block copy did. */
+static int capture_step(void) {
+    if (!g_capturing) return 0;
+    uint32_t end = g_snap_fill + FREEZE_SNAP_CHUNK;
+    if (end > FREEZE_GRAIN_LEN) end = FREEZE_GRAIN_LEN;
+    for (uint32_t i = g_snap_fill; i < end; i++) {
+        uint32_t idx = (g_snap_start + i) & FREEZE_RING_MASK;
         g_snap_l[i] = g_ring_l[idx];
         g_snap_r[i] = g_ring_r[idx];
     }
+    g_snap_fill = end;
+    if (end < FREEZE_GRAIN_LEN) return 0;
+    g_capturing = 0u;
     g_ph = 0u;
     g_has_snap = 1u;
+    return 1;
 }
 
 void freeze_init(void) {
@@ -94,6 +121,8 @@ void freeze_reset(void) {
     g_has_snap = 0u;
     g_trig_pressed = 0u;
     g_trig_edge = 0u;
+    g_capturing = 0u;
+    g_snap_fill = 0u;
 }
 
 void freeze_set_trigger(int pressed) {
@@ -118,16 +147,18 @@ void freeze_process(float l[48], float r[48], const fx_block_t *b) {
     uint8_t mode = fx_sub_model(b->model) & 1u; /* 0 = Latch, 1 = Momentary */
     if (mode != g_last_mode) {
         g_last_mode = mode;
-        if (mode == 1u && !g_trig_pressed) g_frozen = 0u;
+        if (mode == 1u && !g_trig_pressed) { g_frozen = 0u; g_capturing = 0u; }
     }
 
-    /* Update freeze latch / momentary state on audio block boundary */
+    /* Update freeze latch / momentary state on audio block boundary. The freeze takes hold once the
+     * snapshot is complete (the same block on the One, FREEZE_SNAP_CHUNK blocks later on the Pedal). */
     if (mode == 0u) {
         if (g_trig_edge) {
             g_trig_edge = 0u;
-            if (!g_frozen) {
-                capture_snapshot();
-                g_frozen = 1u;
+            if (g_capturing) {
+                g_capturing = 0u;          /* pressed again before it took hold: no freeze */
+            } else if (!g_frozen) {
+                capture_begin();
             } else {
                 g_frozen = 0u;
             }
@@ -135,14 +166,13 @@ void freeze_process(float l[48], float r[48], const fx_block_t *b) {
     } else {
         g_trig_edge = 0u;
         if (g_trig_pressed) {
-            if (!g_frozen) {
-                capture_snapshot();
-                g_frozen = 1u;
-            }
+            if (!g_frozen && !g_capturing) capture_begin();
         } else {
             g_frozen = 0u;
+            g_capturing = 0u;
         }
     }
+    if (capture_step()) g_frozen = 1u;
 
     float pad_lvl = (float)b->p[0] * (1.5f / 127.0f);
     /* Rise: 5 ms .. 1500 ms (5 * 300^(p1/127)); Fall: 20 ms .. 3000 ms (20 * 150^(p2/127)) */

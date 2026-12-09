@@ -29,6 +29,9 @@ test_cab_background.c a built-in cab needed outside a preset switch (live CAB mo
 test_ocram_delay.c    the delay line without SDRAM (shared OCRAM line): a delay starting after a reset or a
                       tidy clears nothing inside the audio block, no old echo is ever gained (random walk).
 test_nosdram_freeze.c Audio Freeze is a clean pass-through without SDRAM, and freezes with it.
+test_freeze_chunks.c  the Pedal's Audio Freeze copies its snapshot 480 samples per block (15 blocks, uncached SDRAM;
+                      one block took 127 % CPU), exactly the 150 ms before the trigger; early second press /
+                      release cancels it.
 test_onoff_ramp.c     Delay / Reverb input ramps over 5 ms when the block goes off or on (Trails on, Bypass):
                       no step comes back in the echoes (OPENRIG_CLICKLESS_BLOCKS, Pedal build only).
 test_looper_32mb.c    looper memory on the Pedal's 32 MB after the other SDRAM users; not ready without SDRAM.
