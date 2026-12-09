@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """TONEX Pedal port, step 1: build the OpenRig DSP firmware for the Pedal and boot it into RAM over SDP.
 
-No flash writes anywhere: the full build links qspi_ro.c only for the read-only stock backup (SysEx 0x40-0x44,
-0x49); its sector write and main.c's write commands 0x45-0x48 are compiled out (OPENRIG_BOARD_PEDAL), and
-presets never touch FlexSPI. --minimal keeps pedal_stubs.c's "no flash" qspi stand-in. SDP only writes OCRAM
-0x2022xxxx-0x2027xxxx. The One's SDRAM "cold" code window
+This script itself never writes flash: SDP only writes OCRAM 0x2022xxxx-0x2027xxxx. The full build links
+qspi_ro.c, so the firmware it boots can back up the flash (SysEx 0x40-0x44, 0x49), install / restore it from the
+OpenRig app (0x45-0x48, 0x4A) and save presets (to 0xF00000.., clear of IK's data; see qspi_ro.h).
+--minimal keeps pedal_stubs.c's "no flash" qspi stand-in. The One's SDRAM "cold" code window
 is linked at ITCM 0x14000 (free top of ITCM; board_pedal.c copies it there at boot).
 Toolchain: arm-none-eabi-gcc on PATH (Homebrew; no newlib needed, see pedal_sysinc/).
 
@@ -15,6 +15,8 @@ Toolchain: arm-none-eabi-gcc on PATH (Homebrew; no newlib needed, see pedal_sysi
   --sdram                           # also bring up the 32 MB SDRAM (sdram_pedal.c: self-tested, falls back to
                                     # "no SDRAM" on any failure; looper, Freeze, NAM align, 2 s delays)
   --no-cold-move                    # keep the link as it was (no pedal_cold.py section moves)
+  --assets                          # also copy the build into the app (software/assets/firmware/tonex_pedal*.bin),
+                                    # the image the app's Step 3 installs on a Pedal (full build, no --sdram)
 """
 import os, struct, subprocess, sys, time
 
@@ -244,5 +246,13 @@ if __name__ == "__main__":
         status()
         sys.exit(0)
     b = build()
+    if "--assets" in sys.argv:
+        if "--minimal" in sys.argv or SDRAM_BUILD:
+            raise SystemExit("--assets takes the default full build only")
+        import shutil
+        dst = os.path.join(ROOT_DIR, "..", "software", "assets", "firmware")
+        shutil.copyfile(b, os.path.join(dst, "tonex_pedal.bin"))
+        shutil.copyfile(b.replace(".bin", ".cold.bin"), os.path.join(dst, "tonex_pedal.cold.bin"))
+        print("copied to software/assets/firmware/tonex_pedal.bin, tonex_pedal.cold.bin")
     if "--build-only" not in sys.argv:
         boot(b)

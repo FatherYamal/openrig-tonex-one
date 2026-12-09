@@ -30,6 +30,11 @@ pub const BUNDLED_FW_BIN: &[u8] = include_bytes!("../../assets/firmware/tonex_na
 /// SDRAM cold-code blob (`nam-a2/fw/build/tonex_nam_a2.cold.bin`), staged in OCRAM on RAM boot
 /// and written to QSPI `0x2_8000` on Step 3 install so cold flash boots load it directly via AHB.
 pub const BUNDLED_COLD_BIN: &[u8] = include_bytes!("../../assets/firmware/tonex_nam_a2.cold.bin");
+/// The TONEX Pedal's OpenRig build (`nam-a2/fw/build_pedal.py --assets`): same version and flash layout as
+/// the One's image, written by Step 3 when the connected device is the Pedal. Never booted by Step 1.
+pub const BUNDLED_PEDAL_FW_BIN: &[u8] = include_bytes!("../../assets/firmware/tonex_pedal.bin");
+/// The Pedal build's cold-code blob (ITCM window), written to QSPI `0x2_8000` like the One's.
+pub const BUNDLED_PEDAL_COLD_BIN: &[u8] = include_bytes!("../../assets/firmware/tonex_pedal.cold.bin");
 /// Default NAM A2-Lite capture weights loaded into OCRAM alongside the firmware.
 pub const BUNDLED_NAMB_BIN: &[u8] = include_bytes!("../../assets/firmware/a2lite.namb");
 /// NXP i.MX RT1061 XIP ARM Thumb RAM-copy boot stub (`nam-a2/fw/build/boot_stub.bin`).

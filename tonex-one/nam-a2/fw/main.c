@@ -860,9 +860,6 @@ COLD_TEXT static void persist_restore_presets(int from_flash) {
         }
         memcpy(&ext, (const void *)(0x60000000u + QSPI_PERSIST_HDR_OFF + offsetof(openrig_persist_sector_t, ext)), sizeof(ext));
     } else {
-#ifdef OPENRIG_BOARD_PEDAL
-        return; /* Pedal RAM boot: never start FlexSPI for presets (only the backup commands read flash) */
-#endif
         if (!qspi_ensure_ready() || qspi_is_openrig_installed() != 1) return;
         if (!qspi_ro_read(QSPI_PERSIST_HDR_OFF, (uint8_t *)&hdr, (uint32_t)sizeof(hdr))) return;
         if (hdr.magic != PERSIST_HDR_MAGIC ||
@@ -985,9 +982,6 @@ static int persist_hdr_autosave_same(const openrig_persist_hdr_t *h) {
 }
 
 COLD_TEXT static int persist_save_to_flash(void) {
-#ifdef OPENRIG_BOARD_PEDAL
-    return 0; /* the Pedal port never writes flash */
-#endif
     codec_pins_t pins = codec_pins_save();
     int ok = 0;
     if (qspi_ensure_ready() && qspi_is_openrig_installed() == 1) {
@@ -1148,11 +1142,10 @@ COLD_TEXT static void handle_sysex(const uint8_t *buf, int len) {
     const uint8_t *p = &buf[5];
 
 #ifdef OPENRIG_BOARD_PEDAL
-    /* TONEX Pedal (RAM boot only): no codec register pokes (0x04 would hit the PCM1863), no GPIO_PROBE
-     * (0x05 drives arbitrary pads), and no flash writes or installed-firmware check (0x45-0x48, 0x4A).
-     * The read-only backup commands 0x40-0x44 and 0x49 (FCB) stay: they only read the flash, and
-     * qspi_ro.c has no write path in the Pedal build. Saving paths (0x20, autosave) never reach FlexSPI. */
-    if (cmd == 0x04u || cmd == 0x05u || (cmd >= 0x45u && cmd <= 0x48u) || cmd == 0x4Au) return;
+    /* TONEX Pedal: no codec register pokes (0x04 would hit the PCM1863) and no GPIO_PROBE (0x05 drives
+     * arbitrary pads). Flash backup, install / restore (0x40-0x4A) and preset saving work as on the One;
+     * the Pedal's presets live at the top of the flash (qspi_ro.h), clear of IK's data. */
+    if (cmd == 0x04u || cmd == 0x05u) return;
 #endif
 
     if (cmd == 0x01u) { /* PING / INFO */
@@ -1690,10 +1683,8 @@ COLD_TEXT static void handle_sysex(const uint8_t *buf, int len) {
             uint8_t nak[7] = { 0xF0, 0x7D, 0x4E, 0x32, 0x63, (uint8_t)(p[0] & 0x0Fu), 0xF7 };
             usb_midi_send_sysex(nak, sizeof(nak));
         }
-#ifndef OPENRIG_BOARD_PEDAL /* installed-firmware check 0x4A: not in the Pedal build */
     } else if (cmd == 0x4Au) { /* FW_INSTALLED_MATCH: reply 0x6F <0 same | 1 different | 2 none | 3 unreadable> */
         if (!g_fwcmp.active) fw_compare_start();
-#endif
     /* Read-only flash backup 0x40-0x44: in every build (the Pedal's stock backup too). */
     } else if (cmd == 0x40u) { /* FLASH_RO_INFO: init FlexSPI1 + return JEDEC ID, size & openrig_installed */
         qspi_ro_info_t info;
@@ -1843,7 +1834,6 @@ COLD_TEXT static void handle_sysex(const uint8_t *buf, int len) {
             g_backup_led_mode = 0u;
             g_backup_led_ticks = 0u;
         }
-#ifndef OPENRIG_BOARD_PEDAL /* flash writes 0x45-0x48: not in the Pedal build */
     } else if (cmd == 0x45u) { /* FLASH_WRITE_BEGIN: "ORFW" <start_5B> <total_5B> */
         uint8_t status = 1u;
         g_fw_unlocked = 0u;
@@ -2011,7 +2001,6 @@ COLD_TEXT static void handle_sysex(const uint8_t *buf, int len) {
             board_delay_ms(10);
             board_reboot_to_sdp();
         }
-#endif /* !OPENRIG_BOARD_PEDAL */
     } else if (cmd == 0x49u) { /* FLASH_GET_FCB: send 512-byte NXP ROM-verified FCB in two 256B 0x6E replies */
         if (qspi_ensure_ready()) {
             const uint8_t *fcb = qspi_get_fcb_512();

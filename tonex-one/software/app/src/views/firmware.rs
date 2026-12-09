@@ -628,8 +628,8 @@ pub fn show(
                             out.push(Intent::Tonex(crate::tonex::TonexIntent::RunInstalledFirmware));
                         }
                     } else if tonex.is_pedal() {
-                        let text = "TONEX Pedal port: OpenRig runs from RAM. Switching the pedal off and on starts IK's \
-                                    firmware again; boot OpenRig with build_pedal.py.";
+                        let text = "TONEX Pedal port: OpenRig runs from RAM. Switching the pedal off and on (without B) \
+                                    starts the firmware installed on its flash.";
                         ui.add(egui::Label::new(RichText::new(text).size(11.5).color(theme::MUTED)).wrap());
                     } else {
                         let text = format!("To go back to {what}, unplug the pedal and plug it back in.");
@@ -789,7 +789,7 @@ pub fn show(
                     }
 
                     let r_lbl = if restore_running { "Restoring…" } else { "Restore Stock" };
-                    let r_enabled = fw_ready_v24 && has_backup && !busy && !pedal;
+                    let r_enabled = fw_ready_v24 && has_backup && !busy;
                     let r_resp = action_button(ui, half_w, r_lbl, r_enabled, BtnStyle::WarmCaution);
                     if r_resp.clicked() {
                         fw.confirm_restore = true;
@@ -797,9 +797,7 @@ pub fn show(
                         fw.risk_accepted = false;
                     }
                     if !r_enabled {
-                        let tip = if pedal {
-                            "Not on the TONEX Pedal yet: the backup is read-only for now.".to_string()
-                        } else if !has_backup {
+                        let tip = if !has_backup {
                             "Create or load a verified stock backup first.".to_string()
                         } else {
                             format!("Load OpenRig {BUNDLED_FW_VERSION} in Step 1 first.")
@@ -816,8 +814,10 @@ pub fn show(
             step_connector(ui, has_backup && (fw_ready_v24 || fw_newer));
 
             // ── STEP 3: Install OpenRig to Pedal (Reversible) ─────────────────
-            let upgrade = connected && !fw_ready_v24 && tonex.fw_update_available();
-            let rescue = !has_backup && fw_ready_v24 && ui.input(|i| i.modifiers.shift);
+            // TONEX Pedal: no Step 1 (its build is booted with build_pedal.py), so no upgrade through it, and
+            // never an install without the Pedal's own verified backup.
+            let upgrade = connected && !pedal && !fw_ready_v24 && tonex.fw_update_available();
+            let rescue = !pedal && !has_backup && fw_ready_v24 && ui.input(|i| i.modifiers.shift);
             let f_enabled =
                 (fw_ready_v24 || upgrade) && (has_backup || rescue) && !busy && !fw.pending_upgrade;
 
@@ -829,9 +829,6 @@ pub fn show(
                 CardTone::Locked
             };
             step_card(ui, s3_tone, |ui| {
-                if pedal {
-                    ui.disable();
-                }
                 let (badge, badge_col) = if install_done || (already_installed && fw_ready_v24) {
                     ("INSTALLED", theme::OK)
                 } else if has_backup {

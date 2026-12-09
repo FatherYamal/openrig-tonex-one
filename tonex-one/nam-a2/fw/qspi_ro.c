@@ -492,11 +492,6 @@ void qspi_ro_pack_diag(uint8_t out32[32], uint8_t fw_maj, uint8_t fw_min, uint8_
 }
 
 int qspi_write_sector_verified(uint32_t offset, const uint8_t *data, uint32_t len) {
-#ifdef OPENRIG_BOARD_PEDAL
-    /* TONEX Pedal build: read-only. No erase or program call is compiled in. */
-    (void)offset; (void)data; (void)len;
-    return 0;
-#else
     if (!g_info.ready || !data || len == 0u || len > 4096u) return 0;
     if ((offset & 0xFFFu) != 0u) return 0; /* must be 4 KB sector aligned */
     if (offset >= g_info.flash_size || (g_info.flash_size - offset) < 4096u) return 0;
@@ -552,7 +547,6 @@ int qspi_write_sector_verified(uint32_t offset, const uint8_t *data, uint32_t le
         g_info.openrig_installed = (uint8_t)qspi_is_openrig_installed();
     }
     return 1;
-#endif
 }
 
 /* ── Compact FIPS 180-4 SHA-256 ──────────────────────────────────────────── */

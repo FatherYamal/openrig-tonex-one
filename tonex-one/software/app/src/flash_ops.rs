@@ -7,6 +7,7 @@
 
 use crate::sdp::{
     BUNDLED_BOOT_STUB, BUNDLED_COLD_BIN, BUNDLED_FW_BIN, BUNDLED_FW_VERSION, BUNDLED_NAMB_BIN,
+    BUNDLED_PEDAL_COLD_BIN, BUNDLED_PEDAL_FW_BIN,
 };
 use pod_midi::tonex::{crc32_ieee, sha256_bytes, sha256_hex, TonexEvent, TonexMidi};
 use std::path::{Path, PathBuf};
@@ -285,17 +286,24 @@ fn fetch_fcb_512(dev: &mut TonexMidi, cancel: &AtomicBool) -> Result<[u8; 512], 
     Ok(fcb)
 }
 
-fn build_openrig_qspi_image(fcb: &[u8; 512]) -> Result<Vec<u8>, String> {
+fn build_openrig_qspi_image(fcb: &[u8; 512], pedal: bool) -> Result<Vec<u8>, String> {
+    // Same layout for both devices; only the firmware and cold blob differ (the Pedal build drives the
+    // Pedal's codecs and keeps its presets at 0xF00000, clear of IK's data).
+    let (fw_bin, cold_bin) = if pedal {
+        (BUNDLED_PEDAL_FW_BIN, BUNDLED_PEDAL_COLD_BIN)
+    } else {
+        (BUNDLED_FW_BIN, BUNDLED_COLD_BIN)
+    };
     if BUNDLED_BOOT_STUB.len() > 128 {
         return Err(format!(
             "Bundled boot stub too large ({} B > 128 B).",
             BUNDLED_BOOT_STUB.len()
         ));
     }
-    if BUNDLED_FW_BIN.len() > FW_MAX_LEN {
+    if fw_bin.len() > FW_MAX_LEN {
         return Err(format!(
             "Bundled firmware too large ({} B > {FW_MAX_LEN} B).",
-            BUNDLED_FW_BIN.len()
+            fw_bin.len()
         ));
     }
     if BUNDLED_NAMB_BIN.len() > NAMB_MAX_LEN {
@@ -304,13 +312,13 @@ fn build_openrig_qspi_image(fcb: &[u8; 512]) -> Result<Vec<u8>, String> {
             BUNDLED_NAMB_BIN.len()
         ));
     }
-    if BUNDLED_COLD_BIN.len() > COLD_MAX_LEN {
+    if cold_bin.len() > COLD_MAX_LEN {
         return Err(format!(
             "Bundled SDRAM cold blob too large ({} B > 64 KB).",
-            BUNDLED_COLD_BIN.len()
+            cold_bin.len()
         ));
     }
-    if !BUNDLED_COLD_BIN.is_empty() && BUNDLED_COLD_BIN.get(0..4) != Some(b"COLD") {
+    if !cold_bin.is_empty() && cold_bin.get(0..4) != Some(b"COLD") {
         return Err("Bundled SDRAM cold blob is missing its 'COLD' magic header.".into());
     }
 
@@ -344,7 +352,7 @@ fn build_openrig_qspi_image(fcb: &[u8; 512]) -> Result<Vec<u8>, String> {
     img[0x2000..0x2000 + BUNDLED_BOOT_STUB.len()].copy_from_slice(BUNDLED_BOOT_STUB);
 
     // 0x2080..0x20A0: boot_meta_t ("ORBG" magic + OCRAM load addresses/lengths)
-    let fw_len_aligned4 = ((BUNDLED_FW_BIN.len() + 3) & !3) as u32;
+    let fw_len_aligned4 = ((fw_bin.len() + 3) & !3) as u32;
     let namb_len_aligned4 = ((BUNDLED_NAMB_BIN.len() + 3) & !3) as u32;
     let boot_meta: [u32; 8] = [
         0x4742_524F, // "ORBG"
@@ -361,14 +369,14 @@ fn build_openrig_qspi_image(fcb: &[u8; 512]) -> Result<Vec<u8>, String> {
     }
 
     // 0x3000..: OpenRig firmware binary
-    img[FW_SLOT_OFFSET..FW_SLOT_OFFSET + BUNDLED_FW_BIN.len()].copy_from_slice(BUNDLED_FW_BIN);
+    img[FW_SLOT_OFFSET..FW_SLOT_OFFSET + fw_bin.len()].copy_from_slice(fw_bin);
 
     // 0x25000..: Default NAM A2-Lite weights
     img[NAMB_OFFSET..NAMB_OFFSET + BUNDLED_NAMB_BIN.len()].copy_from_slice(BUNDLED_NAMB_BIN);
 
     // 0x28000..: SDRAM cold-code blob (loaded via live FlexSPI AHB at 0x6002_8000 on cold boot)
-    if !BUNDLED_COLD_BIN.is_empty() {
-        img[COLD_OFFSET..COLD_OFFSET + BUNDLED_COLD_BIN.len()].copy_from_slice(BUNDLED_COLD_BIN);
+    if !cold_bin.is_empty() {
+        img[COLD_OFFSET..COLD_OFFSET + cold_bin.len()].copy_from_slice(cold_bin);
     }
 
     Ok(img)
@@ -595,7 +603,7 @@ fn run_install_worker(
         &format!("Building OpenRig {BUNDLED_FW_VERSION} boot image…"),
         "160 KB (FCB + IVT + Boot Stub + FW + Default NAM)",
     );
-    let image = build_openrig_qspi_image(&fcb)?;
+    let image = build_openrig_qspi_image(&fcb, dev.is_tonex_pedal())?;
     let expected_sha = sha256_bytes(&image);
 
     // 3. Unlock verified flash writer
@@ -805,7 +813,7 @@ mod tests {
     #[test]
     fn install_image_layout_matches_boot_meta() {
         let fcb = [0u8; 512];
-        let img = build_openrig_qspi_image(&fcb).expect("bundled firmware fits");
+        let img = build_openrig_qspi_image(&fcb, false).expect("bundled firmware fits");
         assert_eq!(img.len(), 0x3_8000);
         let u32_at = |o: usize| u32::from_le_bytes(img[o..o + 4].try_into().unwrap());
         assert_eq!(u32_at(0x2080), 0x4742_524F); // "ORBG"
@@ -923,6 +931,27 @@ mod tests {
             .contains("IVT"));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn pedal_install_image_carries_the_pedal_build() {
+        let mut fcb = [0u8; 512];
+        fcb[0..4].copy_from_slice(b"FCFB");
+        let img = build_openrig_qspi_image(&fcb, true).expect("Pedal firmware fits");
+        let u32_at = |o: usize| u32::from_le_bytes(img[o..o + 4].try_into().unwrap());
+        assert_eq!(img.len(), OPENRIG_IMAGE_SIZE);
+        assert_eq!(u32_at(0x2080), 0x4742_524F); // "ORBG"
+        assert_eq!(u32_at(0x208C) as usize, (BUNDLED_PEDAL_FW_BIN.len() + 3) & !3);
+        assert_eq!(&img[FW_SLOT_OFFSET..FW_SLOT_OFFSET + BUNDLED_PEDAL_FW_BIN.len()], BUNDLED_PEDAL_FW_BIN);
+        assert_eq!(&img[COLD_OFFSET..COLD_OFFSET + BUNDLED_PEDAL_COLD_BIN.len()], BUNDLED_PEDAL_COLD_BIN);
+        assert_eq!(BUNDLED_PEDAL_COLD_BIN.get(0..4), Some(&b"COLD"[..]));
+        // Not the One's firmware.
+        assert_ne!(&img[FW_SLOT_OFFSET..FW_SLOT_OFFSET + 64], &BUNDLED_FW_BIN[..64]);
+        // The rest of the layout is the One's.
+        let one = build_openrig_qspi_image(&fcb, false).unwrap();
+        // (FCB, IVT, BootData, boot stub, ORBG and load addresses; only the firmware length differs).
+        assert_eq!(&img[..0x208C], &one[..0x208C]);
+        assert_eq!(&img[0x2090..FW_SLOT_OFFSET], &one[0x2090..FW_SLOT_OFFSET]);
     }
 
     #[test]

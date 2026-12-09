@@ -11,8 +11,16 @@
 #define QSPI_OPENRIG_MAGIC_OFF 0x00002080u
 #define QSPI_OPENRIG_MAGIC     0x4742524Fu /* "ORBG" */
 
+#ifdef OPENRIG_BOARD_PEDAL
+/* TONEX Pedal: IK's firmware and data fill 0x000000..0xADFFFF; the presets go to the empty top of the
+ * flash so IK's data stays untouched (restoring IK then only rewrites the 224 KB install, and a later
+ * dual boot can keep IK whole). 0xE00000..0xEFFFFF is reserved for that dual boot. */
+#define QSPI_PERSIST_HDR_OFF   0x00F00000u
+#define QSPI_PERSIST_POOL_OFF  0x00F10000u
+#else
 #define QSPI_PERSIST_HDR_OFF   0x00100000u /* 4 KB global settings + MIDI map + pool CRC32 */
 #define QSPI_PERSIST_POOL_OFF  0x00110000u /* 212 KB raw OCRAM2 SLOTS+CAP_POOL+IR_POOL snapshot */
+#endif
 #define QSPI_PERSIST_POOL_LEN  0x00034000u /* 0x20248000 .. 0x2027BFFF (52 x 4KB sectors) */
 
 typedef struct {

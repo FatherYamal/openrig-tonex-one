@@ -727,16 +727,16 @@ pub struct DelayCapPrompt {
     pub long: Vec<(usize, f32, u8)>,
 }
 
-/// Shown instead of running the ToneX One's firmware steps (RAM boot, install, restore) on a TONEX Pedal.
-pub const PEDAL_FIRMWARE_STEPS_OFF: &str = "This is the TONEX Pedal port. Step 1, Restore Stock and Step 3 are for the ToneX One only: \
-the Pedal runs OpenRig from RAM, booted with tonex-one/nam-a2/fw/build_pedal.py, and nothing is ever written to its flash. \
+/// Shown instead of Step 1 (the One's RAM boot) on a TONEX Pedal.
+pub const PEDAL_FIRMWARE_STEPS_OFF: &str = "This is the TONEX Pedal port. Step 1 loads the ToneX One's firmware and is off here: \
+boot the Pedal's OpenRig into RAM with tonex-one/nam-a2/fw/build_pedal.py (B held while 9 V goes on). \
 If a ToneX One is in SDP mode now, restart the app first.";
 
 /// The firmware window's note on the TONEX Pedal port: what Step 2 does there and what is off.
-pub const PEDAL_FIRMWARE_VIEW_NOTE: &str = "TONEX Pedal port: Backup Now in Step 2 reads the Pedal's 16 MB flash (read-only) and saves a \
-verified copy of IK's stock firmware on this computer; take it while IK's firmware is still on the flash. Step 1, Restore Stock and \
-Step 3 stay off on the Pedal for now: installing OpenRig to the Pedal's flash and restoring IK's firmware are done in the Pedal's \
-loader mode (B + 9 V) with the probe tools (flash_write_image.py).";
+pub const PEDAL_FIRMWARE_VIEW_NOTE: &str = "TONEX Pedal port: Step 2 backs up IK's stock firmware (take it while IK's \
+firmware is still on the flash) and restores it; Step 3 installs the Pedal's own OpenRig build, so the Pedal starts without a \
+computer and keeps its presets. Step 1 is the One's: boot the Pedal's OpenRig into RAM with build_pedal.py (B held while \
+9 V goes on). If anything goes wrong, B + 9 V always reaches the loader, where probe/flash_write_image.py restores the backup.";
 
 pub fn block_category_title(eff_blk: usize) -> &'static str {
     match eff_blk {
@@ -1843,10 +1843,10 @@ impl TonexManager {
         }
     }
 
-    /// Why the ToneX One's firmware steps (RAM boot, backup, install, restore) must not run, when the
-    /// device is (or last was) the TONEX Pedal port. Same MCU and SDP loader as the One, so the
-    /// loader cannot tell them apart: the One's firmware would drive pins the Pedal's front board
-    /// drives, and its flash layout does not fit the Pedal.
+    /// Why Step 1 (the One's RAM boot) must not run, when the device is (or last was) the TONEX Pedal
+    /// port. Same MCU and SDP loader as the One, so the loader cannot tell them apart, and the One's
+    /// firmware would drive pins the Pedal uses otherwise. Install and restore do run on the Pedal: they
+    /// write the Pedal's own image and backup (flash_ops.rs).
     pub fn pedal_flash_refusal(&self) -> Option<String> {
         self.is_pedal().then(|| PEDAL_FIRMWARE_STEPS_OFF.to_string())
     }
@@ -2080,8 +2080,7 @@ impl TonexManager {
         }
     }
 
-    /// Step 2 "Backup Now": read-only, so it also runs on the TONEX Pedal port (its firmware answers the
-    /// read commands 0x40-0x44 and has no flash write path).
+    /// Step 2 "Backup Now": read-only; runs on the ToneX One and the TONEX Pedal port alike.
     pub fn start_stock_backup(&mut self) -> Result<(), String> {
         let Some(label) = self.fw_version_label() else {
             return Err(if self.is_pedal() {
@@ -2112,10 +2111,6 @@ impl TonexManager {
 
     pub fn start_install_openrig(&mut self) -> Result<(), String> {
         let kind = crate::flash_ops::FlashOpKind::InstallOpenRig;
-        if let Some(msg) = self.pedal_flash_refusal() {
-            self.flash_op_job = Some(crate::flash_ops::FlashOpJob::failed(kind, msg.clone()));
-            return Err(msg);
-        }
         if self.fw_ver.is_none() {
             let msg = "OpenRig Firmware is not connected. Run Step 1 first.".to_string();
             self.flash_op_job = Some(crate::flash_ops::FlashOpJob::failed(kind, msg.clone()));
@@ -2145,10 +2140,6 @@ impl TonexManager {
 
     pub fn start_restore_stock(&mut self, bin_path: PathBuf) -> Result<(), String> {
         let kind = crate::flash_ops::FlashOpKind::RestoreStock(bin_path);
-        if let Some(msg) = self.pedal_flash_refusal() {
-            self.flash_op_job = Some(crate::flash_ops::FlashOpJob::failed(kind, msg.clone()));
-            return Err(msg);
-        }
         if self.fw_ver.is_none() {
             let msg = "OpenRig Firmware is not connected. Run Step 1 first.".to_string();
             self.flash_op_job = Some(crate::flash_ops::FlashOpJob::failed(kind, msg.clone()));
@@ -2510,8 +2501,7 @@ impl TonexManager {
         match t.booted_from_flash {
             Some(true) => self.fw_installed = Some(tonex::InstalledFirmware::Same),
             // Loaded into RAM (e.g. a Step 1 test): ask the pedal what's in flash, once.
-            // Not the Pedal port: it has no flash access and drops the question.
-            Some(false) if !self.fw_installed_asked && !self.is_pedal() && (t.fw_major, t.fw_minor, t.fw_patch) >= (1, 2, 14) => {
+            Some(false) if !self.fw_installed_asked && (t.fw_major, t.fw_minor, t.fw_patch) >= (1, 2, 14) => {
                 self.fw_installed_asked = true;
                 if let Some(dev) = self.device.as_mut() {
                     let _ = dev.request_installed_match();
@@ -5764,19 +5754,19 @@ mod preset_data_tests {
     fn firmware_steps_refused_after_a_tonex_pedal() {
         let mut mgr = TonexManager::new(eframe::egui::Context::default());
         assert!(mgr.pedal_flash_refusal().is_none());
-        // The Pedal connected earlier and is now gone (e.g. rebooted into SDP mode).
+        // The Pedal connected earlier and is now gone (e.g. rebooted into SDP mode): Step 1 (the One's
+        // RAM boot) is refused.
         mgr.last_device_was_pedal = true;
         let msg = mgr.pedal_flash_refusal().expect("refused");
         assert!(msg.contains("TONEX Pedal") && msg.contains("build_pedal.py"), "{msg}");
-        // The read-only backup is not refused: with nothing connected it only asks for build_pedal.py.
+        // Backup, install and restore are not refused for the Pedal; with nothing connected they only
+        // ask for OpenRig to be running.
         let backup_err = mgr.start_stock_backup().unwrap_err();
         assert!(backup_err.contains("build_pedal.py") && backup_err != msg, "{backup_err}");
-        assert_eq!(mgr.start_install_openrig(), Err(msg.clone()));
-        assert!(matches!(mgr.flash_op_status(),
-            crate::flash_ops::FlashOpStatus::Failed { kind: crate::flash_ops::FlashOpKind::InstallOpenRig, ref error } if *error == msg));
-        assert_eq!(mgr.start_restore_stock(PathBuf::from("stock.bin")), Err(msg.clone()));
-        assert!(matches!(mgr.flash_op_status(),
-            crate::flash_ops::FlashOpStatus::Failed { kind: crate::flash_ops::FlashOpKind::RestoreStock(_), .. }));
+        let install_err = mgr.start_install_openrig().unwrap_err();
+        assert!(install_err != msg && install_err.contains("not connected"), "{install_err}");
+        let restore_err = mgr.start_restore_stock(PathBuf::from("stock.bin")).unwrap_err();
+        assert!(restore_err != msg && restore_err.contains("not connected"), "{restore_err}");
     }
 
     #[test]

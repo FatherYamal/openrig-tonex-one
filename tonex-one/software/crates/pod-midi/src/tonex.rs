@@ -21,25 +21,13 @@ pub fn is_pedal_port(name: &str) -> bool {
     PORT_MATCHES.iter().any(|m| name.contains(m))
 }
 
-/// Whether a MIDI port name is the TONEX Pedal port. Its firmware has no QSPI writer (flash commands
-/// are compiled out, and the One's flash layout does not fit the Pedal), so the app never sends it
-/// flash commands and never offers the One's firmware install / restore for it.
+/// Whether a MIDI port name is the TONEX Pedal port (OpenRig's Pedal build). The app writes only the
+/// Pedal's own install image and Pedal backups to it, never the One's (see the app's flash_ops.rs).
 pub fn is_tonex_pedal_port(name: &str) -> bool {
     // macOS can keep the name an earlier Pedal build used, "ToneX One (Pedal)", for the same device.
     name.contains(PORT_MATCHES[1]) || name.contains("(Pedal)")
 }
 
-/// `Err` for a flash write to the port `name` when it is the TONEX Pedal port.
-pub fn check_flash_write_allowed(name: &str) -> Result<()> {
-    if is_tonex_pedal_port(name) {
-        bail!("{PEDAL_FLASH_REFUSED}");
-    }
-    Ok(())
-}
-
-/// Error for a flash write aimed at the TONEX Pedal port.
-pub const PEDAL_FLASH_REFUSED: &str =
-    "Refusing flash write: this is the TONEX Pedal port, which runs from RAM only. The ToneX One firmware and flash layout must never be written to it.";
 pub const NUM_SLOTS: usize = 16;
 pub const A2LITE_WEIGHT_COUNT: usize = 1871;
 /// The app's own MIDI client names for the pedal connection (ALSA lists them as ports too).
@@ -1323,10 +1311,6 @@ impl TonexMidi {
         is_tonex_pedal_port(&self.port_name)
     }
 
-    fn refuse_flash_write_on_pedal(&self) -> Result<()> {
-        check_flash_write_allowed(&self.port_name)
-    }
-
     pub fn poll(&self) -> Option<TonexEvent> {
         self.events.try_recv().ok()
     }
@@ -1980,7 +1964,6 @@ impl TonexMidi {
     }
 
     pub fn flash_write_begin(&mut self, start: u32, total: u32) -> Result<()> {
-        self.refuse_flash_write_on_pedal()?;
         let s = pack_u32_5(start);
         let t = pack_u32_5(total);
         let msg = [
@@ -1996,7 +1979,6 @@ impl TonexMidi {
     /// Streams raw bytes into the MCU's 4 KB sector staging buffer (`cmd 0x46`, no reply).
     /// Splits into `<= 224` raw bytes (`<= 264` B SysEx <= MCU's 320 B `g_sysex_buf`) paced by `350 us`.
     pub fn flash_write_chunk(&mut self, sec_off: u16, raw_slice: &[u8]) -> Result<()> {
-        self.refuse_flash_write_on_pedal()?;
         const MAX_RAW: usize = 224;
         let mut msg = Vec::with_capacity(8 + 256);
         for (idx, chunk) in raw_slice.chunks(MAX_RAW).enumerate() {
@@ -2019,7 +2001,6 @@ impl TonexMidi {
     }
 
     pub fn flash_write_commit_sector(&mut self, flash_off: u32, len: u16, crc32: u32) -> Result<()> {
-        self.refuse_flash_write_on_pedal()?;
         let o = pack_u32_5(flash_off);
         let c = pack_u32_5(crc32);
         let msg = [
@@ -2050,9 +2031,6 @@ impl TonexMidi {
     /// - `2`: verify full-chip SHA-256 + 250ms rainbow + cold reboot to stock IK firmware
     /// - `3`: abort cleanly (locks writer, restores LEDs)
     pub fn flash_write_end(&mut self, action: u8) -> Result<()> {
-        if action != 3 {
-            self.refuse_flash_write_on_pedal()?;
-        }
         self.output
             .send(&[0xF0, 0x7D, 0x4E, 0x32, 0x48, action & 0x7F, 0xF7])
             .map_err(|e| anyhow!("{e}"))
@@ -3172,19 +3150,16 @@ pub fn nam_level_cc_for_db(db: f32) -> (u8, f32) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn pedal_port_is_recognised_and_flash_writes_refused() {
+    fn pedal_port_is_recognised() {
         // CoreMIDI / WinMM / ALSA spellings of the OpenRig Pedal port.
         for n in ["ToneX Pedal", "ToneX Pedal MIDI", "ToneX Pedal:ToneX Pedal MIDI 1 32:0", "ToneX One (Pedal)"] {
             assert!(is_pedal_port(n), "{n}");
             assert!(is_tonex_pedal_port(n), "{n}");
-            let e = check_flash_write_allowed(n).unwrap_err().to_string();
-            assert!(e.contains("TONEX Pedal"), "{e}");
         }
         // The One keeps its flash writer; IK's stock Pedal firmware ("ToneX") is not an OpenRig port.
         for n in ["ToneX One", "ToneX One MIDI", "ToneX One:ToneX One MIDI 1 32:0"] {
             assert!(is_pedal_port(n));
             assert!(!is_tonex_pedal_port(n));
-            assert!(check_flash_write_allowed(n).is_ok());
         }
         assert!(!is_pedal_port("ToneX"));
         assert!(!is_tonex_pedal_port("ToneX"));
