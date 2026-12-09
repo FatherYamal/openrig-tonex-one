@@ -3220,6 +3220,8 @@ void dsp_set_output_hold(int hold) { g_out_hold_req = hold ? 1u : 0u; }
 
 int dsp_output_silent(void) { return g_out_hold_req && g_out_hold_gain == 0.0f; }
 
+int dsp_output_hold_requested(void) { return g_out_hold_req ? 1 : 0; }
+
 void dsp_on_usb_audio_rx(const int16_t *stereo_in, int num_frames) {
     static const float I16_TO_F = 1.0f / 32768.0f;
     g_dsp.usb_rx_frames += (uint32_t)num_frames;

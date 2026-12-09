@@ -208,6 +208,8 @@ COLD_TEXT int  dsp_live_differs_from_slot(int slot);
 void dsp_set_output_hold(int hold);
 /* 1 once the output is held and has reached silence. */
 int  dsp_output_silent(void);
+/* 1 while an output hold is asked for (dsp_set_output_hold(1)), faded or not yet. */
+int  dsp_output_hold_requested(void);
 
 /* Clone a full slot (NAM1/2 + CAB1/2 IRs + FX chain + split) on-device in <1 ms */
 COLD_TEXT int  dsp_clone_slot(int src_slot, int dst_slot);

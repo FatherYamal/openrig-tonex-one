@@ -133,6 +133,32 @@ def pedal_sysex_ok():
     return bool(ok)
 
 
+def pedal_quiet_flash_ok():
+    """main.c: on the Pedal every preset-bank and header write fades the output out and back in
+    (QUIET_FLASH_BEGIN / END around the writes, balanced), PRESET_SET_NAME schedules the bank save
+    instead of writing at once (the One keeps the immediate save), and the 100 Hz tick writes it."""
+    src = open(os.path.join(FW, "main.c")).read()
+    ok = True
+    save = re.search(r"COLD_TEXT static int persist_save_to_flash\(void\) \{(.*?)\n\}\n", src, re.S)
+    body = save.group(1) if save else ""
+    ok &= body.count("QUIET_FLASH_BEGIN();") == 1 and body.count("QUIET_FLASH_END();") == 1
+    ok &= body.find("QUIET_FLASH_BEGIN();") < body.find("qspi_write_sector_verified") < body.rfind("QUIET_FLASH_END();")
+    ok &= "g_name_save_pending = 0u;" in body
+    hdr = re.search(r"COLD_TEXT static uint8_t persist_save_header_settings\(void\) \{(.*?)\n\}\n", src, re.S)
+    hb = hdr.group(1) if hdr else ""
+    ok &= re.search(r"QUIET_FLASH_BEGIN\(\);\s*res = qspi_write_sector_verified\([^;]*;\s*QUIET_FLASH_END\(\);", hb, re.S) is not None
+    name = re.search(r"case PROTO_CMD_PRESET_SET_NAME: \{(.*?)\n    \}", src, re.S)
+    nb = name.group(1) if name else ""
+    ped = re.search(r"#ifdef OPENRIG_BOARD_PEDAL(.*?)#else(.*?)#endif", nb, re.S)
+    ok &= bool(ped) and "g_name_save_pending = 1u;" in ped.group(1) and "persist_save_to_flash" not in ped.group(1) \
+        and "persist_save_to_flash()" in ped.group(2)
+    ok &= re.search(r"if \(g_name_save_pending && \(uint32_t\)\(tick_count - g_name_save_tick\) >= NAME_SAVE_SETTLE\) \{\s*"
+                    r"\(void\)persist_save_to_flash\(\);", src) is not None
+    ok &= "#define QUIET_FLASH_BEGIN() ((void)0)" in src  # the One: no fade, no change
+    print(("ok   " if ok else "FAIL ") + "main.c: Pedal bank / header writes fade out and in; names saved once, after they settle")
+    return bool(ok)
+
+
 def main():
     failed = 0
     with tempfile.TemporaryDirectory() as tmp:
@@ -155,6 +181,8 @@ def main():
     failed += not app_constants_ok()
     print("== Pedal SysEx filter and ping")
     failed += not pedal_sysex_ok()
+    print("== Pedal quiet flash writes")
+    failed += not pedal_quiet_flash_ok()
     print("== dual boot constants")
     failed += not dualboot_constants_ok()
     elf = os.path.join(FW, "build_pedal", "openrig_pedal.elf")

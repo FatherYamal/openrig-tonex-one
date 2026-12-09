@@ -1120,7 +1120,65 @@ static int persist_hdr_autosave_same(const openrig_persist_hdr_t *h) {
            want.autosave_saved[1] == h->autosave_saved[1];
 }
 
+/* One 48-frame block: ADC -> DSP -> DAC + USB IN (the main loop's audio step). */
+static inline void audio_pump_block(void) {
+    float hw_l[DSP_BLOCK_SIZE], hw_r[DSP_BLOCK_SIZE];
+    float dac_l[DSP_BLOCK_SIZE], dac_r[DSP_BLOCK_SIZE];
+    codec_read_48(hw_l, hw_r);
+    dsp_process_hw_block(hw_l, hw_r, dac_l, dac_r);
+    codec_write_48(dac_l, dac_r);
+}
+
+#ifdef OPENRIG_BOARD_PEDAL
+/* TONEX Pedal port: a flash write stops the main loop, which is where the audio is processed, so the
+ * DAC gets zeros for the 10-25 ms a sector erase takes: a hard cut and a hard restart, heard as a
+ * crackle. Around every preset / header write the output first fades to silence (the 8 ms output
+ * hold auto-save already uses, audio kept running here until it is silent) and fades back in after,
+ * with the input that piled up meanwhile dropped. Nested writes fade once; a hold someone else asked
+ * for (auto-save) is left to them. The USB send still cuts: USB is not serviced while the fade runs
+ * (it is polled by the same loop), so the faded blocks never reach the computer. */
+static uint8_t g_quiet_depth;
+static uint8_t g_quiet_owns_hold;
+
+COLD_TEXT static void quiet_flash_begin(void) {
+    if (g_quiet_depth++ != 0u) return;
+    g_quiet_owns_hold = dsp_output_hold_requested() ? 0u : 1u;
+    dsp_set_output_hold(1);
+    uint32_t t0 = board_cycles();
+    while (!dsp_output_silent() && (uint32_t)(board_cycles() - t0) < 12000000u) { /* 20 ms at most */
+        if (codec_rx_available() >= DSP_BLOCK_SIZE) audio_pump_block();
+    }
+    if (dsp_output_silent() && codec_rx_available() >= DSP_BLOCK_SIZE) audio_pump_block(); /* a silent block queued */
+}
+
+COLD_TEXT static void quiet_flash_end(void) {
+    if (g_quiet_depth == 0u || --g_quiet_depth != 0u) return;
+    while (codec_rx_available() > 2u * DSP_BLOCK_SIZE) {
+        float l[DSP_BLOCK_SIZE], r[DSP_BLOCK_SIZE];
+        codec_read_48(l, r);
+    }
+    if (g_quiet_owns_hold) dsp_set_output_hold(0);
+    g_quiet_owns_hold = 0u;
+}
+
+/* Preset names (PRESET_SET_NAME) arrive one per slot when the app writes a setlist: each one saving
+ * the bank meant one fade per name. The save waits until no name came for NAME_SAVE_SETTLE ticks
+ * (100 Hz), then the bank is written once; any other bank save on the way takes them along. */
+#define NAME_SAVE_SETTLE 100u
+static uint8_t  g_name_save_pending;
+static uint32_t g_name_save_tick;
+#define QUIET_FLASH_BEGIN() quiet_flash_begin()
+#define QUIET_FLASH_END()   quiet_flash_end()
+#else
+#define QUIET_FLASH_BEGIN() ((void)0)
+#define QUIET_FLASH_END()   ((void)0)
+#endif
+
 COLD_TEXT static int persist_save_to_flash(void) {
+#ifdef OPENRIG_BOARD_PEDAL
+    g_name_save_pending = 0u; /* this write carries the names too */
+#endif
+    QUIET_FLASH_BEGIN();
     codec_pins_t pins = codec_pins_save();
     int ok = 0;
     if (qspi_ensure_ready() && qspi_is_openrig_installed() == 1) {
@@ -1197,6 +1255,7 @@ COLD_TEXT static int persist_save_to_flash(void) {
     }
 
     codec_pins_restore(pins);
+    QUIET_FLASH_END();
     return ok;
 }
 
@@ -1235,7 +1294,9 @@ COLD_TEXT static uint8_t persist_save_header_settings(void) {
             hdr->hdr_crc32 = qspi_crc32((const uint8_t *)hdr, (uint32_t)offsetof(openrig_persist_hdr_t, hdr_crc32));
             persist_ext_fill(&sec.ext, mc);
             persist_out_fill(&sec.out);
+            QUIET_FLASH_BEGIN();
             res = qspi_write_sector_verified(QSPI_PERSIST_HDR_OFF, (const uint8_t *)&sec, (uint32_t)sizeof(sec)) ? 0u : 3u;
+            QUIET_FLASH_END();
         }
     }
     codec_pins_restore(pins);
@@ -1473,7 +1534,15 @@ COLD_TEXT static int handle_proto_cmd(uint8_t cmd, const uint8_t *p, int plen) {
         uint8_t status;
         if (slot >= DSP_NUM_SLOTS || !dsp_set_slot_name((int)slot, name)) status = PROTO_NAME_SLOT_EMPTY;
         else if (!g_booted_from_flash) status = PROTO_NAME_NOT_INSTALLED; /* RAM test: until power off */
+#ifdef OPENRIG_BOARD_PEDAL
+        else { /* written with the next bank save, at the latest NAME_SAVE_SETTLE after the last name */
+            g_name_save_pending = 1u;
+            g_name_save_tick = g_ui_tick;
+            status = PROTO_NAME_STORED;
+        }
+#else
         else status = persist_save_to_flash() ? PROTO_NAME_STORED : PROTO_NAME_FLASH_FAILED;
+#endif
         uint8_t ack[PROTO_NAME_ACK_LEN];
         usb_midi_send_sysex(ack, proto_name_ack_msg(ack, slot, status));
         proto_send_presets();
@@ -3111,11 +3180,7 @@ void fw_main(void) {
 
         /* Pump 48-frame (1 ms) hardware 1/4" Guitar ADC -> NAM A2-Lite DSP -> 1/4" Headphone DAC + USB IN */
         if (codec_rx_available() >= DSP_BLOCK_SIZE) {
-            float hw_l[DSP_BLOCK_SIZE], hw_r[DSP_BLOCK_SIZE];
-            float dac_l[DSP_BLOCK_SIZE], dac_r[DSP_BLOCK_SIZE];
-            codec_read_48(hw_l, hw_r);
-            dsp_process_hw_block(hw_l, hw_r, dac_l, dac_r);
-            codec_write_48(dac_l, dac_r);
+            audio_pump_block();
         } else {
             /* Preset-switch work, a short slice per pass, so USB is polled in between */
             dsp_background_step();
@@ -3146,6 +3211,11 @@ void fw_main(void) {
             dsp_state_t *st = dsp_state();
 
             if (autosave_tick(st->in_peak, st->out_peak)) autosave_write();
+#ifdef OPENRIG_BOARD_PEDAL
+            if (g_name_save_pending && (uint32_t)(tick_count - g_name_save_tick) >= NAME_SAVE_SETTLE) {
+                (void)persist_save_to_flash(); /* clears g_name_save_pending */
+            }
+#endif
 
             const usb_stats_t *us = usb_dev_stats();
             proto_session_watch(&g_proto, us->configured, us->bus_resets + us->suspends);
