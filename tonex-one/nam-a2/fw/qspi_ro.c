@@ -7,6 +7,9 @@
 
 #include "qspi_ro.h"
 #include "../deps/imxrt.h"
+#ifdef OPENRIG_BOARD_PEDAL
+#include "pedal_dualboot.h"
+#endif
 #include <stddef.h>
 
 extern void *memcpy(void *dst, const void *src, size_t n);
@@ -261,9 +264,38 @@ const uint8_t *qspi_get_fcb_512(void) {
 
 int qspi_is_openrig_installed(void) {
     if (!g_info.ready) return 0;
+#ifdef OPENRIG_BOARD_PEDAL
+    uint32_t layout = qspi_flash_layout();
+    uint32_t dbor = 0u;
+    if (layout == PEDAL_LAYOUT_DUAL && !qspi_ro_read(PEDAL_DUAL_META_OFF, (uint8_t *)&dbor, 4u)) return 0;
+    return pedal_openrig_installed(layout, dbor);
+#else
     uint32_t magic = 0u;
     if (!qspi_ro_read(QSPI_OPENRIG_MAGIC_OFF, (uint8_t *)&magic, 4u)) return 0;
     return (magic == QSPI_OPENRIG_MAGIC) ? 1 : 0;
+#endif
+}
+
+uint32_t qspi_flash_layout(void) {
+    if (!g_info.ready) return QSPI_LAYOUT_NONE;
+    uint32_t orbg = 0u;
+    if (!qspi_ro_read(QSPI_OPENRIG_MAGIC_OFF, (uint8_t *)&orbg, 4u)) return QSPI_LAYOUT_NONE;
+#ifdef OPENRIG_BOARD_PEDAL
+    uint32_t entry = 0u;
+    if (!qspi_ro_read(PEDAL_IVT_ENTRY_OFF, (uint8_t *)&entry, 4u)) return QSPI_LAYOUT_NONE;
+    return pedal_flash_layout(entry, orbg);
+#else
+    return (orbg == QSPI_OPENRIG_MAGIC) ? QSPI_LAYOUT_SINGLE : QSPI_LAYOUT_NONE;
+#endif
+}
+
+int qspi_write_allowed(uint32_t start, uint32_t total) {
+    if (!g_info.ready) return 0;
+#ifdef OPENRIG_BOARD_PEDAL
+    return pedal_write_allowed(qspi_flash_layout(), start, total, g_info.flash_size);
+#else
+    return total > 0u && start < g_info.flash_size && total <= g_info.flash_size - start;
+#endif
 }
 
 int qspi_ro_set_mode(uint8_t mode) {
@@ -440,6 +472,14 @@ static int qspi_ro_read_ip(uint32_t offset, uint8_t *dst, uint32_t len) {
 int qspi_ro_read(uint32_t offset, uint8_t *dst, uint32_t len) {
     if (!g_info.ready || !dst || len == 0u) return 0;
     if (offset >= g_info.flash_size || len > (g_info.flash_size - offset)) return 0;
+#ifdef OPENRIG_BOARD_PEDAL
+    /* Dual boot: the ROM left IK's BEE decrypting AHB reads of IK's area (IOMUXC_GPR11 BEE_DE_RX_EN, 0x500 in
+     * test 1; 0 after reset and on a RAM boot). Read it raw with IP commands, so backups, write verifies and
+     * a Step 2 restore see the flash bytes, not IK's decrypted code. */
+    if (pedal_read_needs_ip((IOMUXC_GPR_GPR11 & 0x00000F00u) != 0u, offset, len)) {
+        return qspi_ro_read_ip(offset, dst, len);
+    }
+#endif
     /* Prefer AHB for data reads (backup SHA / chunks). JEDEC/SR still use IP elsewhere. */
     if (qspi_ro_read_ahb(offset, dst, len)) return 1;
     return qspi_ro_read_ip(offset, dst, len);
@@ -551,7 +591,11 @@ int qspi_write_sector_verified(uint32_t offset, const uint8_t *data, uint32_t le
     if (!qspi_ro_read(offset, g_verify_sec, 4096u)) return 0;
     if (memcmp(g_verify_sec, g_pad_sec, 4096u) != 0) return 0;
 
-    if (offset == (QSPI_OPENRIG_MAGIC_OFF & ~0xFFFu)) {
+    if (offset == (QSPI_OPENRIG_MAGIC_OFF & ~0xFFFu)
+#ifdef OPENRIG_BOARD_PEDAL
+        || offset == (PEDAL_IVT_ENTRY_OFF & ~0xFFFu) || offset == PEDAL_DUAL_META_OFF
+#endif
+        ) {
         g_info.openrig_installed = (uint8_t)qspi_is_openrig_installed();
     }
     return 1;

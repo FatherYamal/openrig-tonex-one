@@ -849,7 +849,14 @@ pub struct TonexFlashInfo {
     pub jedec_type: u8,
     pub jedec_cap: u8,
     pub openrig_installed: bool,
+    /// Which OpenRig layout the flash holds (FLASH_LAYOUT_*); 0 from firmware that does not report it.
+    pub layout: u8,
 }
+
+/// `TonexFlashInfo::layout`: no OpenRig, single-boot install ("ORBG"), TONEX Pedal dual boot (IK kept).
+pub const FLASH_LAYOUT_NONE: u8 = 0;
+pub const FLASH_LAYOUT_SINGLE: u8 = 1;
+pub const FLASH_LAYOUT_DUAL: u8 = 2;
 
 impl TonexFlashInfo {
     pub fn mfg_name(&self) -> &'static str {
@@ -2431,6 +2438,7 @@ fn parse_incoming(bytes: &[u8]) -> Option<TonexEvent> {
                         flash_size: u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]),
                         page_size: u16::from_le_bytes([raw[12], raw[13]]),
                         openrig_installed: raw.get(14).copied().unwrap_or(0) != 0,
+                        layout: raw.get(15).copied().unwrap_or(0),
                     }));
                 }
             }

@@ -735,7 +735,9 @@ If a ToneX One is in SDP mode now, restart the app first.";
 /// The firmware window's note on the TONEX Pedal port: what Step 2 does there and what is off.
 pub const PEDAL_FIRMWARE_VIEW_NOTE: &str = "TONEX Pedal port: Step 2 backs up IK's stock firmware (take it while IK's \
 firmware is still on the flash) and restores it; Step 3 installs the Pedal's own OpenRig build, so the Pedal starts without a \
-computer and keeps its presets. Step 1 is the One's: boot the Pedal's OpenRig into RAM with build_pedal.py (B held while \
+computer and keeps its presets. On a dual boot Pedal (IK kept: B while the blue light blinks at power-up starts IK) \
+Step 3 updates only OpenRig's slot at 0xE10000 and IK stays; Step 2 puts the whole backup back, which also removes the \
+dual boot. Step 1 is the One's: boot the Pedal's OpenRig into RAM with build_pedal.py (B held while \
 9 V goes on). If anything goes wrong, B + 9 V always reaches the loader, where probe/flash_write_image.py restores the backup.";
 
 pub fn block_category_title(eff_blk: usize) -> &'static str {

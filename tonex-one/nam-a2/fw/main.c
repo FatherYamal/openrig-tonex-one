@@ -10,6 +10,9 @@
 #include "dsp.h"
 #include "tuner.h"
 #include "qspi_ro.h"
+#ifdef OPENRIG_BOARD_PEDAL
+#include "pedal_dualboot.h"
+#endif
 #include "autosave.h"
 #include "looper.h"
 #include "freeze.h"
@@ -677,6 +680,7 @@ static struct {
     uint8_t  active;
     uint8_t  stage; /* 0 = OCRAM FW image, 1 = SDRAM cold blob */
     uint32_t pos, len, cold_len;
+    uint32_t fw_off, cold_off; /* flash offsets of the installed firmware and cold blob */
     uint32_t mux10, pad10, mux11, pad11;
 } g_fwcmp;
 
@@ -702,11 +706,26 @@ static void fw_compare_start(void) {
     g_fwcmp.pad11 = IOMUXC_SW_PAD_CTL_PAD_GPIO_SD_B1_11;
     if (!qspi_ensure_ready()) { fw_compare_finish(3u); return; }
     if (qspi_is_openrig_installed() != 1) { fw_compare_finish(2u); return; }
-    uint32_t meta[4];
-    if (!qspi_ro_read(QSPI_OPENRIG_MAGIC_OFF, (uint8_t *)meta, sizeof(meta))) { fw_compare_finish(3u); return; }
     g_fwcmp.len = fw_image_len();
     g_fwcmp.cold_len = cold_code_ready() ? (uint32_t)((uintptr_t)&__cold_end - (uintptr_t)&__cold_start) : 0u;
-    if (meta[1] != FW_IMAGE_FLASH || meta[2] != FW_IMAGE_RAM || meta[3] != g_fwcmp.len) { fw_compare_finish(1u); return; }
+#ifdef OPENRIG_BOARD_PEDAL
+    if (qspi_flash_layout() == QSPI_LAYOUT_DUAL) {
+        /* Dual boot: the payload header at 0xE10000 says where firmware and cold blob are. */
+        uint32_t m[PEDAL_DUAL_META_WORDS];
+        if (!qspi_ro_read(PEDAL_DUAL_META_OFF, (uint8_t *)m, sizeof(m))) { fw_compare_finish(3u); return; }
+        if (!pedal_dual_meta_ok(m) || m[2] != FW_IMAGE_RAM || m[3] != g_fwcmp.len ||
+            (g_fwcmp.cold_len > 0u && m[9] != g_fwcmp.cold_len)) { fw_compare_finish(1u); return; }
+        g_fwcmp.fw_off = m[1] - 0x60000000u;
+        g_fwcmp.cold_off = m[8] - 0x60000000u;
+    } else
+#endif
+    {
+        uint32_t meta[4];
+        if (!qspi_ro_read(QSPI_OPENRIG_MAGIC_OFF, (uint8_t *)meta, sizeof(meta))) { fw_compare_finish(3u); return; }
+        if (meta[1] != FW_IMAGE_FLASH || meta[2] != FW_IMAGE_RAM || meta[3] != g_fwcmp.len) { fw_compare_finish(1u); return; }
+        g_fwcmp.fw_off = FW_IMAGE_FLASH - 0x60000000u;
+        g_fwcmp.cold_off = COLD_FLASH_OFFSET;
+    }
     g_fwcmp.stage = 0u;
     g_fwcmp.pos = 0u;
     g_fwcmp.active = 1u;
@@ -718,7 +737,7 @@ static void fw_compare_step(void) {
     if (g_fwcmp.stage == 0u) {
         uint32_t n = g_fwcmp.len - g_fwcmp.pos;
         if (n > sizeof(buf)) n = sizeof(buf);
-        if (!qspi_ro_read((FW_IMAGE_FLASH - 0x60000000u) + g_fwcmp.pos, buf, n)) { fw_compare_finish(3u); return; }
+        if (!qspi_ro_read(g_fwcmp.fw_off + g_fwcmp.pos, buf, n)) { fw_compare_finish(3u); return; }
         if (memcmp(buf, (const void *)(uintptr_t)(FW_IMAGE_RAM + g_fwcmp.pos), n) != 0) { fw_compare_finish(1u); return; }
         g_fwcmp.pos += n;
         if (g_fwcmp.pos >= g_fwcmp.len) {
@@ -732,7 +751,7 @@ static void fw_compare_step(void) {
     } else {
         uint32_t n = g_fwcmp.cold_len - g_fwcmp.pos;
         if (n > sizeof(buf)) n = sizeof(buf);
-        if (!qspi_ro_read(COLD_FLASH_OFFSET + g_fwcmp.pos, buf, n)) { fw_compare_finish(3u); return; }
+        if (!qspi_ro_read(g_fwcmp.cold_off + g_fwcmp.pos, buf, n)) { fw_compare_finish(3u); return; }
         /* The cold window, not SDRAM_BASE: the Pedal links it in ITCM and has no SDRAM to read (an AXI read
          * of the unclocked SEMC hangs the core). On the One __cold_start is SDRAM_BASE. */
         if (memcmp(buf, (const void *)((uintptr_t)&__cold_start + g_fwcmp.pos), n) != 0) { fw_compare_finish(1u); return; }
@@ -842,7 +861,15 @@ COLD_TEXT static void persist_restore_presets(int from_flash) {
 
     if (from_flash) {
         const volatile uint32_t *orbg = (const volatile uint32_t *)(0x60000000u + QSPI_OPENRIG_MAGIC_OFF);
+#ifdef OPENRIG_BOARD_PEDAL
+        /* No "ORBG": a dual boot (IK's code is at 0x2080) or no install. Take the checked qspi path below,
+         * which finds a dual boot's payload header, instead of trusting the AHB window IK's FCB set up. */
+        if (*orbg != QSPI_OPENRIG_MAGIC) from_flash = 0;
+    }
+    if (from_flash) {
+#else
         if (*orbg != QSPI_OPENRIG_MAGIC) return;
+#endif
 
         memcpy(&hdr, (const void *)(0x60000000u + QSPI_PERSIST_HDR_OFF), sizeof(hdr));
         if (hdr.magic != PERSIST_HDR_MAGIC ||
@@ -1709,7 +1736,7 @@ COLD_TEXT static void handle_sysex(const uint8_t *buf, int len) {
         raw[12] = (uint8_t)(info.page_size & 0xFFu);
         raw[13] = (uint8_t)((info.page_size >> 8) & 0xFFu);
         raw[14] = ok ? (info.openrig_installed & 1u) : 0u;
-        raw[15] = 0u;
+        raw[15] = ok ? (uint8_t)qspi_flash_layout() : 0u; /* 0 none, 1 single-boot install, 2 Pedal dual boot */
         uint8_t syx[32];
         int o = 0;
         syx[o++] = 0xF0u; syx[o++] = 0x7Du; syx[o++] = 0x4Eu; syx[o++] = 0x32u;
@@ -1848,7 +1875,8 @@ COLD_TEXT static void handle_sysex(const uint8_t *buf, int len) {
                 if ((start & 0xFFFu) == 0u &&
                     total > 0u &&
                     start < qi->flash_size &&
-                    total <= (qi->flash_size - start)) {
+                    total <= (qi->flash_size - start) &&
+                    qspi_write_allowed(start, total)) { /* Pedal dual boot: payload only, or a full restore */
                     g_fw_unlocked = 1u;
                     g_fw_start = start;
                     g_fw_total = total;

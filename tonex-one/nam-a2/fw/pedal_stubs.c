@@ -40,6 +40,8 @@ void rom_enter_serial_downloader(void) {}
 const qspi_ro_info_t *qspi_ro_get_info(void) { return &g_qinfo; }
 const uint8_t *qspi_get_fcb_512(void) { return g_fcb_zero; }
 int qspi_is_openrig_installed(void) { return 0; }
+uint32_t qspi_flash_layout(void) { return QSPI_LAYOUT_NONE; }
+int qspi_write_allowed(uint32_t start, uint32_t total) { (void)start; (void)total; return 0; }
 int qspi_ro_read(uint32_t offset, uint8_t *dst, uint32_t len) { (void)offset; (void)dst; (void)len; return 0; }
 int qspi_write_sector_verified(uint32_t offset, const uint8_t *data, uint32_t len) {
     (void)offset; (void)data; (void)len;

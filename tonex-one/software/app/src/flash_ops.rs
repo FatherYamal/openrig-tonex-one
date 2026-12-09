@@ -9,7 +9,7 @@ use crate::sdp::{
     BUNDLED_BOOT_STUB, BUNDLED_COLD_BIN, BUNDLED_FW_BIN, BUNDLED_FW_VERSION, BUNDLED_NAMB_BIN,
     BUNDLED_PEDAL_COLD_BIN, BUNDLED_PEDAL_FW_BIN,
 };
-use pod_midi::tonex::{crc32_ieee, sha256_bytes, sha256_hex, TonexEvent, TonexMidi};
+use pod_midi::tonex::{crc32_ieee, sha256_bytes, sha256_hex, TonexEvent, TonexMidi, FLASH_LAYOUT_DUAL};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -32,6 +32,24 @@ const COLD_OFFSET: usize = NAMB_OFFSET + NAMB_MAX_LEN; // 0x2_8000
 const COLD_MAX_LEN: usize = 64 * 1024;
 const OPENRIG_IMAGE_SIZE: usize = COLD_OFFSET + COLD_MAX_LEN; // 224 KB (56 x 4 KB sectors)
 const MAX_SECTOR_RETRIES: u8 = 3;
+
+/// TONEX Pedal dual boot (TonexPedal `probe/fw/dualboot.c`, firmware `pedal_dualboot.h`): IK's firmware stays on
+/// the flash, only IK's IVT entry word (0x1004) points to a loader at 0xE00000, and OpenRig is a payload with a
+/// "DBOR" header at 0xE10000. B pressed while the blue light blinks at power-up starts IK, otherwise OpenRig.
+/// On such a pedal Step 3 writes only the payload: the single-boot image at 0x0 would overwrite IK.
+const PEDAL_IVT_OFF: u32 = 0x1000;
+const PEDAL_DUAL_LOADER_ENTRY: u32 = 0x60E0_0000;
+const DUAL_META_OFF: u32 = 0xE1_0000;
+/// Payload parts, relative to `DUAL_META_OFF` (make_dualboot_image.py: fw 0xE11000, namb 0xE34000, cold 0xE38000).
+const DUAL_FW_OFF: usize = 0x1000;
+const DUAL_NAMB_OFF: usize = 0x2_4000;
+const DUAL_COLD_OFF: usize = 0x2_8000;
+const DUAL_NAMB_MAX_LEN: usize = 0x2000;
+/// The loader parks the cold blob at 0x2026_0000..0x2027_D000 (COLD_STAGING_ADDR, as build_pedal.py's RAM boot).
+const DUAL_COLD_MAX_LEN: usize = 0x1_D000;
+/// The whole payload area the app writes, 0xE10000..0xE54FFF, padded with 0xFF so a longer older payload
+/// leaves nothing behind. Ends below the presets at 0xF00000.
+const DUAL_IMAGE_SIZE: usize = DUAL_COLD_OFF + DUAL_COLD_MAX_LEN;
 
 const FLASH_CANCEL_MSG: &str = "Cancelled — sectors already committed stay on flash. If the pedal no \
 longer boots, hold the stomp switch while plugging USB (SDP), reload Step 1, and use Step 2 Restore.";
@@ -286,6 +304,95 @@ fn fetch_fcb_512(dev: &mut TonexMidi, cancel: &AtomicBool) -> Result<[u8; 512], 
     Ok(fcb)
 }
 
+/// Is this the dual boot? `ivt` = the 8 bytes at flash 0x1000 (IVT header and entry word).
+fn ivt_says_dual_boot(ivt: &[u8]) -> Result<bool, String> {
+    if ivt.len() < 8 || ivt[0] != 0xD1 {
+        return Err("The pedal's boot header (IVT at 0x1000) does not read as one — install refused.".into());
+    }
+    Ok(u32::from_le_bytes([ivt[4], ivt[5], ivt[6], ivt[7]]) == PEDAL_DUAL_LOADER_ENTRY)
+}
+
+/// Reads `len` (<= 512) flash bytes over SysEx 0x42 (works with every OpenRig firmware, also one that does not
+/// know the dual boot). The IVT and the payload header lie outside IK's BEE range, so they read raw.
+fn read_flash_bytes(dev: &mut TonexMidi, offset: u32, len: u16, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    for _attempt in 0..4 {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled before writing flash.".into());
+        }
+        while dev.poll().is_some() {}
+        dev.request_flash_chunk(offset, len)
+            .map_err(|e| format!("Failed to read the pedal's flash: {e}"))?;
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < deadline {
+            if let Some(TonexEvent::FlashChunk { ok, offset: o, len: l, crc32, data }) =
+                dev.poll_timeout(Duration::from_millis(80))
+            {
+                if ok && o == offset && l == len && data.len() == len as usize && crc32_ieee(&data) == crc32 {
+                    return Ok(data);
+                }
+            }
+        }
+    }
+    Err("No flash read reply from the pedal — install refused.".into())
+}
+
+/// TONEX Pedal: does its flash hold the dual boot (IK kept, OpenRig at 0xE10000)?
+fn pedal_has_dual_boot(dev: &mut TonexMidi, cancel: &AtomicBool) -> Result<bool, String> {
+    ivt_says_dual_boot(&read_flash_bytes(dev, PEDAL_IVT_OFF, 8, cancel)?)
+}
+
+fn sum32_words(b: &[u8]) -> u32 {
+    b.chunks(4).fold(0u32, |s, w| {
+        let mut x = [0u8; 4];
+        x[..w.len()].copy_from_slice(w);
+        s.wrapping_add(u32::from_le_bytes(x))
+    })
+}
+
+fn pad4(b: &[u8]) -> Vec<u8> {
+    let mut v = b.to_vec();
+    v.resize((b.len() + 3) & !3, 0);
+    v
+}
+
+/// The dual boot payload for 0xE10000, as `make_dualboot_image.py` writes it: the "DBOR" header the loader checks
+/// (magic, sources, RAM targets, lengths, entry, sum32 of firmware + default capture + cold blob), then the parts.
+fn build_dualboot_payload(fw: &[u8], namb: &[u8], cold: &[u8]) -> Result<Vec<u8>, String> {
+    let (fw, namb, cold) = (pad4(fw), pad4(namb), pad4(cold));
+    if fw.is_empty() || fw.len() > FW_MAX_LEN || DUAL_FW_OFF + fw.len() > DUAL_NAMB_OFF {
+        return Err(format!("Bundled Pedal firmware does not fit the dual boot slot ({} B).", fw.len()));
+    }
+    if namb.len() > DUAL_NAMB_MAX_LEN {
+        return Err(format!("Bundled default NAMB too large for the dual boot slot ({} B > 8 KB).", namb.len()));
+    }
+    if cold.len() > DUAL_COLD_MAX_LEN || cold.get(0..4) != Some(b"COLD") {
+        return Err("Bundled Pedal cold blob too large or without its 'COLD' header.".into());
+    }
+    let a = |off: usize| 0x6000_0000 + DUAL_META_OFF + off as u32;
+    let sum = sum32_words(&fw).wrapping_add(sum32_words(&namb)).wrapping_add(sum32_words(&cold));
+    let meta: [u32; 11] = [
+        0x524F_4244, // "DBOR"
+        a(DUAL_FW_OFF),
+        0x2022_0040,
+        fw.len() as u32,
+        a(DUAL_NAMB_OFF),
+        0x2027_D000,
+        namb.len() as u32,
+        0x2022_0041,
+        a(DUAL_COLD_OFF),
+        cold.len() as u32,
+        sum,
+    ];
+    let mut img = vec![0xFFu8; DUAL_IMAGE_SIZE];
+    for (i, &w) in meta.iter().enumerate() {
+        write_u32_le(&mut img, i * 4, w);
+    }
+    img[DUAL_FW_OFF..DUAL_FW_OFF + fw.len()].copy_from_slice(&fw);
+    img[DUAL_NAMB_OFF..DUAL_NAMB_OFF + namb.len()].copy_from_slice(&namb);
+    img[DUAL_COLD_OFF..DUAL_COLD_OFF + cold.len()].copy_from_slice(&cold);
+    Ok(img)
+}
+
 fn build_openrig_qspi_image(fcb: &[u8; 512], pedal: bool) -> Result<Vec<u8>, String> {
     // Same layout for both devices; only the firmware and cold blob differ (the Pedal build drives the
     // Pedal's codecs and keeps its presets at 0xF00000, clear of IK's data).
@@ -424,6 +531,7 @@ struct StreamStats {
 
 fn stream_sectors(
     dev: &mut TonexMidi,
+    base: u32,
     data: &[u8],
     label: &str,
     frac_start: f32,
@@ -446,7 +554,7 @@ fn stream_sectors(
             return Err(FLASH_CANCEL_MSG.into());
         }
         let sector = sectors[sec_idx];
-        let flash_off = (sec_idx * SECTOR_SIZE) as u32;
+        let flash_off = base + (sec_idx * SECTOR_SIZE) as u32;
         let crc = crc32_ieee(sector);
 
         let mut committed = false;
@@ -589,6 +697,13 @@ fn run_install_worker(
 ) -> Result<(String, String, bool), String> {
     while dev.poll().is_some() {}
 
+    if dev.is_tonex_pedal() {
+        on_progress(0.03, "Reading the pedal's boot header…", "Single boot or dual boot (IK kept)?");
+        if pedal_has_dual_boot(dev, cancel)? {
+            return run_dual_install_worker(dev, cancel, unlocked, on_progress);
+        }
+    }
+
     // 1. Fetch verified 512-byte FCB from pedal
     on_progress(
         0.04,
@@ -612,6 +727,7 @@ fn run_install_worker(
     // 4. Stream all 40 x 4 KB sectors with per-sector CRC32 + verify
     let stats = stream_sectors(
         dev,
+        0,
         &image,
         &format!("Installing OpenRig {BUNDLED_FW_VERSION}"),
         0.10,
@@ -633,6 +749,63 @@ fn run_install_worker(
         stats.elapsed_s, stats.written_sectors, stats.skipped_sectors
     );
     Ok((summary, hex, false))
+}
+
+/// TONEX Pedal with the dual boot: writes only OpenRig's payload at 0xE10000 (the firmware refuses anything
+/// else there too). IK, the loader and the presets stay. The header sector goes last, and the loader starts IK
+/// while the header's sum does not match, so an interrupted install leaves a pedal that still starts.
+fn run_dual_install_worker(
+    dev: &mut TonexMidi,
+    cancel: &AtomicBool,
+    unlocked: &mut bool,
+    on_progress: &mut dyn FnMut(f32, &str, &str),
+) -> Result<(String, String, bool), String> {
+    on_progress(
+        0.08,
+        &format!("Building OpenRig {BUNDLED_FW_VERSION} dual boot payload…"),
+        "IK stays on the flash; only OpenRig's slot at 0xE10000 is written",
+    );
+    let image = build_dualboot_payload(BUNDLED_PEDAL_FW_BIN, BUNDLED_NAMB_BIN, BUNDLED_PEDAL_COLD_BIN)?;
+    let expected_sha = sha256_bytes(&image);
+    begin_flash_write(dev, DUAL_META_OFF, image.len() as u32, cancel, unlocked)?;
+    let stats = stream_sectors(
+        dev,
+        DUAL_META_OFF,
+        &image,
+        &format!("Installing OpenRig {BUNDLED_FW_VERSION} (dual boot)"),
+        0.10,
+        0.82,
+        cancel,
+        on_progress,
+    )?;
+    on_progress(0.95, "Verifying SHA-256…", "Checking OpenRig's dual boot slot on the pedal flash");
+    let verified_sha = wait_write_end(dev, 1, Duration::from_secs(15), &expected_sha, unlocked)?;
+    let summary = format!(
+        "Installed OpenRig {BUNDLED_FW_VERSION} in the dual boot slot ({:.1}s, {} written / {} skipped). IK is kept. \
+         Switch the pedal off and on to start it (B while the blue light blinks starts IK).",
+        stats.elapsed_s, stats.written_sectors, stats.skipped_sectors
+    );
+    Ok((summary, sha256_hex(&verified_sha), false))
+}
+
+/// A Step 2 restore on a dual boot pedal runs while IK's BEE decrypts AHB reads of IK's area. Only firmware that
+/// knows the dual boot reads that area raw (it reports the layout in FLASH_RO_INFO); older firmware would see
+/// every IK sector as different and fail its read-back checks.
+fn firmware_knows_dual_boot(dev: &mut TonexMidi, cancel: &AtomicBool) -> Result<bool, String> {
+    for _attempt in 0..4 {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Restore cancelled before writing flash.".into());
+        }
+        while dev.poll().is_some() {}
+        dev.request_flash_info().map_err(|e| format!("Failed to query flash chip: {e}"))?;
+        let deadline = Instant::now() + Duration::from_millis(1200);
+        while Instant::now() < deadline {
+            if let Some(TonexEvent::FlashInfo(fi)) = dev.poll_timeout(Duration::from_millis(80)) {
+                return Ok(fi.ok && fi.layout == FLASH_LAYOUT_DUAL);
+            }
+        }
+    }
+    Err("No response from the pedal's flash driver — restore refused.".into())
 }
 
 /// Result of 5-layer validation of an OpenRig ToneX One stock QSPI flash backup.
@@ -764,6 +937,12 @@ fn run_restore_worker(
             "This backup was made on a ToneX One, not on this TONEX Pedal — refused.".into()
         });
     }
+    if valid.pedal && pedal_has_dual_boot(dev, cancel)? && !firmware_knows_dual_boot(dev, cancel)? {
+        return Err("This Pedal has the dual boot, and the OpenRig running now cannot read IK's encrypted area raw, \
+                    so the restore could not verify itself — refused. Install this app's OpenRig with Step 3 \
+                    first (IK stays), switch the pedal off and on, then restore."
+            .into());
+    }
     let data = valid.data;
     let file_sha = valid.sha256;
     if cancel.load(Ordering::Relaxed) {
@@ -781,6 +960,7 @@ fn run_restore_worker(
     // 3. Stream all 4 KB sectors (MCU automatically skips identical sectors with status 5!)
     let stats = stream_sectors(
         dev,
+        0,
         &data,
         "Restoring Stock Firmware",
         0.06,
@@ -952,6 +1132,73 @@ mod tests {
         // (FCB, IVT, BootData, boot stub, ORBG and load addresses; only the firmware length differs).
         assert_eq!(&img[..0x208C], &one[..0x208C]);
         assert_eq!(&img[0x2090..FW_SLOT_OFFSET], &one[0x2090..FW_SLOT_OFFSET]);
+    }
+
+    #[test]
+    fn dual_boot_is_read_from_ivt_entry_word() {
+        let ivt = |entry: u32| {
+            let mut b = vec![0xD1, 0x00, 0x20, 0x41];
+            b.extend_from_slice(&entry.to_le_bytes());
+            b
+        };
+        assert_eq!(ivt_says_dual_boot(&ivt(0x6000_2000)), Ok(false)); // IK alone, or a single-boot install
+        assert_eq!(ivt_says_dual_boot(&ivt(0x60E0_0000)), Ok(true)); // IK's IVT enters the loader
+        assert!(ivt_says_dual_boot(&[0xFF; 8]).is_err()); // erased / unreadable: refuse, never guess
+        assert!(ivt_says_dual_boot(&[0xD1, 0, 0x20]).is_err());
+    }
+
+    #[test]
+    fn dual_boot_payload_matches_the_loader_layout() {
+        let fw = vec![0x11u8; 1001];
+        let namb = vec![0x22u8; 99];
+        let mut cold = b"COLD".to_vec();
+        cold.extend_from_slice(&[0x33; 50]);
+        let img = build_dualboot_payload(&fw, &namb, &cold).unwrap();
+        let w = |i: usize| u32::from_le_bytes(img[i * 4..i * 4 + 4].try_into().unwrap());
+        assert_eq!(img.len(), DUAL_IMAGE_SIZE);
+        assert_eq!(w(0), 0x524F_4244); // "DBOR"
+        assert_eq!((w(1), w(2), w(3)), (0x60E1_1000, 0x2022_0040, 1004));
+        assert_eq!((w(4), w(5), w(6)), (0x60E3_4000, 0x2027_D000, 100));
+        assert_eq!((w(7), w(8), w(9)), (0x2022_0041, 0x60E3_8000, 56));
+        let parts = [&img[0x1000..0x1000 + 1004], &img[0x2_4000..0x2_4000 + 100], &img[0x2_8000..0x2_8000 + 56]];
+        let sum = parts.iter().fold(0u32, |s, p| s.wrapping_add(sum32_words(p)));
+        assert_eq!(w(10), sum);
+        assert_eq!(&img[0x1000..0x1000 + 1001], &fw[..]);
+        assert!(img[0x2_8000 + 56..].iter().all(|&b| b == 0xFF));
+        // Inside the payload area, clear of the loader (0xE00000) and the presets (0xF00000).
+        assert!(DUAL_META_OFF >= 0xE1_0000 && DUAL_META_OFF as usize + DUAL_IMAGE_SIZE <= 0xF0_0000);
+        // Header sector last: an interrupted write leaves the old header, its sum fails, the loader starts IK.
+        assert_eq!(*sector_write_order(DUAL_IMAGE_SIZE / SECTOR_SIZE).last().unwrap(), 0);
+        assert!(build_dualboot_payload(&fw, &namb, b"XXXXold").is_err());
+        assert!(build_dualboot_payload(&fw, &vec![0; DUAL_NAMB_MAX_LEN + 1], &cold).is_err());
+        assert!(build_dualboot_payload(&vec![0; FW_MAX_LEN + 4], &namb, &cold).is_err());
+    }
+
+    #[test]
+    fn bundled_pedal_build_fits_the_dual_boot_slot() {
+        let img = build_dualboot_payload(BUNDLED_PEDAL_FW_BIN, BUNDLED_NAMB_BIN, BUNDLED_PEDAL_COLD_BIN).unwrap();
+        assert_eq!(&img[DUAL_FW_OFF..DUAL_FW_OFF + BUNDLED_PEDAL_FW_BIN.len()], BUNDLED_PEDAL_FW_BIN);
+        assert_eq!(&img[DUAL_COLD_OFF..DUAL_COLD_OFF + BUNDLED_PEDAL_COLD_BIN.len()], BUNDLED_PEDAL_COLD_BIN);
+    }
+
+    /// The payload the app builds is byte for byte what make_dualboot_image.py wrote to the pedal on 2026-12-09
+    /// (rebuilt from that image's own parts). Skipped when the TonexPedal dump is not next to this checkout.
+    #[test]
+    fn dual_boot_payload_equals_the_image_on_the_pedal() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../probe/fwdump/pedal_dualboot_select.bin");
+        let Ok(flash) = std::fs::read(&path) else {
+            eprintln!("(no {}: skipped)", path.display());
+            return;
+        };
+        let base = DUAL_META_OFF as usize;
+        let w = |i: usize| u32::from_le_bytes(flash[base + i * 4..base + i * 4 + 4].try_into().unwrap()) as usize;
+        assert_eq!(w(0), 0x524F_4244);
+        let part = |src: usize, len: usize| &flash[src - 0x6000_0000..src - 0x6000_0000 + len];
+        let img = build_dualboot_payload(part(w(1), w(3)), part(w(4), w(6)), part(w(8), w(9))).unwrap();
+        let end = DUAL_COLD_OFF + w(9);
+        assert_eq!(&img[..end], &flash[base..base + end]);
+        assert_eq!(u32::from_le_bytes(flash[0x1004..0x1008].try_into().unwrap()), PEDAL_DUAL_LOADER_ENTRY);
+        assert_eq!(ivt_says_dual_boot(&flash[0x1000..0x1008]), Ok(true));
     }
 
     #[test]

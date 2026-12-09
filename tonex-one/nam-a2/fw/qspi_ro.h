@@ -31,7 +31,7 @@ typedef struct {
     uint8_t  jedec_type;
     uint8_t  jedec_cap;
     uint8_t  ready;        /* 1 if initialized and verified */
-    uint8_t  openrig_installed; /* 1 if "ORBG" magic present at flash 0x2080 */
+    uint8_t  openrig_installed; /* 1 if qspi_is_openrig_installed() */
 } qspi_ro_info_t;
 
 /* Progressive QSPI read modes: Mode 0 is ROM's SFDP Quad config; Modes 1..3 are strictly
@@ -75,8 +75,20 @@ COLD_CALL const qspi_ro_info_t *qspi_ro_get_info(void);
 /* Returns pointer to the 512-byte NXP ROM-verified FlexSPI Configuration Block (FCB). */
 COLD_CALL const uint8_t *qspi_get_fcb_512(void);
 
-/* Returns 1 ONLY if OpenRig's "ORBG" boot guard magic is present at flash offset 0x2080. */
+/* Returns 1 ONLY if OpenRig is installed: "ORBG" boot guard magic at flash offset 0x2080, or (TONEX Pedal)
+ * a dual boot whose OpenRig payload header "DBOR" is at 0xE10000 (pedal_dualboot.h). */
 COLD_CALL int qspi_is_openrig_installed(void);
+
+/* Which OpenRig layout the flash holds: QSPI_LAYOUT_NONE, _SINGLE ("ORBG" install) or _DUAL (TONEX Pedal:
+ * IK's IVT enters the dual boot loader at 0xE00000). */
+#define QSPI_LAYOUT_NONE   0u
+#define QSPI_LAYOUT_SINGLE 1u
+#define QSPI_LAYOUT_DUAL   2u
+COLD_CALL uint32_t qspi_flash_layout(void);
+
+/* May the app's flash writer (SysEx 0x45) write [start, start + total)? In a Pedal dual boot only the OpenRig
+ * payload area or a whole-chip restore from 0, so IK, the loader and the presets stay whole. */
+COLD_CALL int qspi_write_allowed(uint32_t start, uint32_t total);
 
 /* Reads `len` bytes from QSPI flash starting at `offset` into `dst`. Returns 1 on success. */
 COLD_CALL int qspi_ro_read(uint32_t offset, uint8_t *dst, uint32_t len);

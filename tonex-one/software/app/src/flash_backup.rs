@@ -474,6 +474,7 @@ mod diag_tests {
             flash_size: 16 * 1024 * 1024,
             page_size: 256,
             openrig_installed: false,
+            layout: 0,
         }
     }
 
