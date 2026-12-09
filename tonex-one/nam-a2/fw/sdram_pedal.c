@@ -1,5 +1,5 @@
 /* TONEX Pedal: SEMC SDRAM (W9825G6KH-6I, 32 MB, 16-bit) bring-up. Built only with
- * `build_pedal.py --sdram` (OPENRIG_PEDAL_SDRAM); without it board_pedal.c reports SDRAM down.
+ * `build_pedal.py` (OPENRIG_PEDAL_SDRAM, the default; `--no-sdram` drops it and board_pedal.c reports SDRAM down).
  *
  * Register values are the One's (sdram.c). The Pedal's own boot DCD programs the same EMC pads, the
  * same SEMC clock (PLL2 PFD2 frac 29, SEMC_PODF 1, ~164 MHz) and the same SEMC registers; the one
@@ -12,12 +12,17 @@
  *   - on any failure the EMC pads go back to GPIO inputs, SEMC is disabled and sdram_ok() stays 0;
  *   - the cold-code window stays in ITCM (board_pedal.c): SDRAM holds data only, so audio and the
  *     editor never depend on it.
+ * Flash boot (dual boot): the ROM has run IK's boot DCD, so the SEMC clock is already set and the SDRAM is
+ * already running. The clock is then left as it is (pedal_sdram_clk.h: no PFD2 re-gating under a live SEMC);
+ * the SEMC registers, the IP init (precharge all, refresh, mode set: valid on a running part) and the
+ * self-test run as on an SDP boot. What was found is recorded (record word 7, PRE_* bits).
  * The outcome is recorded at PEDAL_SDRAM_REC_ADDR in OCRAM for `build_pedal.py --status`.
  * Called from board_pedal.c's sdram_init() after the cold copy, before dsp_init(). No interrupts are
  * enabled yet, and D-cache is off (board policy), so no cache maintenance is needed. */
 #include "sdram.h"
 #include "board.h"
 #include "../deps/imxrt.h"
+#include "pedal_sdram_clk.h"
 
 #define SDRAM_BR0_32MB        0x8000001Bu   /* base | MS=13 (32 MB) | VLD */
 #define SEMC_IPCMD_KEY        0xA55A0000u
@@ -33,7 +38,7 @@
 #define TIMEOUT_1MS 600000u       /* core cycles at 600 MHz */
 
 /* Boot record: magic, result (1 up / 0 down), stage reached or failed, detail, window size,
- * self-test microseconds, SEMC_INTR at the end, spare. */
+ * self-test microseconds, SEMC_INTR at the end, what was there at entry (PRE_*). */
 #define PEDAL_SDRAM_REC_ADDR  0x2027C880u
 #define PEDAL_SDRAM_REC_MAGIC 0x52445350u   /* "PSDR" */
 enum {
@@ -41,7 +46,13 @@ enum {
     ST_TEST_DATA = 7, ST_TEST_ADDR = 8, ST_TEST_PATTERN = 9,
 };
 
+/* Record word 7: the state found at entry. */
+#define PRE_CLOCK_READY  (1u << 0)   /* SEMC clock already as sdram_clock() sets it: left alone */
+#define PRE_SEMC_ON      (1u << 1)   /* SEMC enabled with a valid BR0 (a boot DCD brought the SDRAM up) */
+#define PRE_RECORD       (1u << 31)  /* word 7 is this field (older builds wrote 0) */
+
 static int g_ok;
+static uint32_t g_pre;
 static uint8_t *g_bump;
 static uint8_t *g_bump_end;
 
@@ -58,7 +69,7 @@ static void record(uint32_t ok, uint32_t stage, uint32_t detail, uint32_t us) {
     r[4] = SDRAM_SIZE;
     r[5] = us;
     r[6] = SEMC_INTR;
-    r[7] = 0u;
+    r[7] = g_pre;
     r[0] = PEDAL_SDRAM_REC_MAGIC;
 }
 
@@ -85,6 +96,7 @@ static void sdram_pins(uint32_t mux0) {
 }
 
 static uint32_t sdram_clock(void) {
+    if (g_pre & PRE_CLOCK_READY) return ST_OK;
     if ((CCM_ANALOG_PLL_SYS & CCM_ANALOG_PLL_SYS_POWERDOWN) || !(CCM_ANALOG_PLL_SYS & CCM_ANALOG_PLL_SYS_ENABLE)) {
         CCM_ANALOG_PLL_SYS = CCM_ANALOG_PLL_SYS_ENABLE | CCM_ANALOG_PLL_SYS_DIV_SELECT;
         if (!wait_bits(&CCM_ANALOG_PLL_SYS, CCM_ANALOG_PLL_SYS_LOCK, CCM_ANALOG_PLL_SYS_LOCK, 10u * TIMEOUT_1MS))
@@ -158,6 +170,10 @@ int pedal_sdram_up(void) {
     g_ok = 0;
     g_bump = 0;
     g_bump_end = 0;
+    g_pre = PRE_RECORD;
+    if (pedal_semc_clock_ready(CCM_ANALOG_PLL_SYS, CCM_ANALOG_PFD_528, CCM_CBCDR, CCM_CCGR3)) g_pre |= PRE_CLOCK_READY;
+    if ((CCM_CCGR3 & CCM_CCGR3_SEMC(CCM_CCGR_ON)) == CCM_CCGR3_SEMC(CCM_CCGR_ON)   /* never read a gated SEMC */
+        && !(SEMC_MCR & SEMC_MCR_MDIS) && (SEMC_BR0 & 1u)) g_pre |= PRE_SEMC_ON;
     uint32_t stage = sdram_clock();
     if (stage != ST_OK) {             /* clock not changed or half-changed: pads still untouched */
         record(0u, stage, 0u, 0u);

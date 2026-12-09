@@ -15,6 +15,8 @@ test_sdram.c          the SDRAM boot self-test (pedal_sdram_test.h, run by sdram
 test_sdram_cfg.py     sdram_pedal.c's SEMC settings decoded against the W9825G6KH (32 MB window, geometry,
                       CL, clock, refresh), equal to the One's sdram.c but BR0, and to the Pedal's own boot DCD
                       when the local flash dump is there.
+test_sdram_clk.c      when sdram_pedal.c leaves the SEMC clock alone (pedal_sdram_clk.h): only for the clock IK's
+                      boot DCD leaves on a flash boot (SDRAM already running) or the one it would set itself.
 test_cold_src.c       where the cold blob comes from: RAM boot (preload flag) or flash boot ("FLSH", flash
                       0x28000), the flash never read without "FLSH".
 test_dualboot.c       the dual boot decisions (pedal_dualboot.h): flash layout, installed, what the app's flash
@@ -36,6 +38,8 @@ test_dsp_merge.c      dsp.c where upstream v1.4.81+ meets the port: background o
 app constants         the app's no-SDRAM delay curve (app/src/tonex.rs) still matches fx.c.
 Pedal SysEx / ping    main.c (not buildable on the host): the 0x04 / 0x05 filter heads handle_sysex_cmd, the
                       controller protocol (v1.3.46) adds no 0x04 / 0x05, the ping keeps the peak at bytes 23, 24.
+Pedal SDRAM default   build_pedal.py brings SDRAM up unless --no-sdram and --assets refuses a build without it;
+                      sdram_pedal.c checks the clock (pedal_sdram_clk.h) before touching it and records the entry state.
 dual boot constants   pedal_dualboot.h, the app (app/src/flash_ops.rs) and, when the TonexPedal checkout is
                       around this one, its loader (probe/fw/dualboot.c) and image builder agree on the layout.
 pedal_cold.py         the cold-window call-graph check, run on the last build_pedal/openrig_pedal.elf
@@ -61,7 +65,7 @@ FIRMWARE = ["cc", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-func
             # Link only what the test reaches (fx.c calls comp / acoustic code the tests do not build).
             "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections"]
 # Tests that include firmware .c files get the sanitiser build; the header-only Pedal tests stay -Werror.
-HEADER_ONLY = {"test_dualgain.c", "test_sdram.c", "test_cold_src.c", "test_dualboot.c"}
+HEADER_ONLY = {"test_dualgain.c", "test_sdram.c", "test_sdram_clk.c", "test_cold_src.c", "test_dualboot.c"}
 # Tests that compile a whole firmware file with fakes for only what they reach: the rest stays unresolved.
 UNRESOLVED_OK = {"test_dsp_merge.c": ["-Wl,-undefined,dynamic_lookup"] if sys.platform == "darwin"
                  else ["-Wl,--unresolved-symbols=ignore-all"]}
@@ -173,6 +177,29 @@ def pedal_quiet_flash_ok():
     return bool(ok)
 
 
+def pedal_sdram_default_ok():
+    """The installed Pedal firmware (app Step 3, built by --assets) brings SDRAM up: SDRAM is the default build,
+    --no-sdram leaves it out, --assets refuses that. sdram_pedal.c samples the clock state before anything is
+    written, the first thing sdram_clock() does is keep a ready clock, and the record carries the entry state."""
+    bp = open(os.path.join(FW, "build_pedal.py")).read()
+    sd = open(os.path.join(FW, "sdram_pedal.c")).read()
+    ok = 'SDRAM_BUILD = "--no-sdram" not in sys.argv' in bp
+    ok &= '(["-DOPENRIG_PEDAL_SDRAM"] if SDRAM_BUILD else [])' in bp
+    ok &= '([("sdram_pedal.c", D("sdram_pedal.c"), ["-Os"])] if SDRAM_BUILD else [])' in bp
+    ok &= re.search(r'if "--assets" in sys\.argv:\s*if "--minimal" in sys\.argv or not SDRAM_BUILD:\s*raise SystemExit', bp) is not None
+    ok &= '#include "pedal_sdram_clk.h"' in sd
+    clk = re.search(r"static uint32_t sdram_clock\(void\) \{\n(.*?)\n", sd)
+    ok &= bool(clk) and clk.group(1).strip() == "if (g_pre & PRE_CLOCK_READY) return ST_OK;"
+    up = re.search(r"int pedal_sdram_up\(void\) \{(.*?)\n\}", sd, re.S)
+    ub = up.group(1) if up else ""
+    sample = ub.find("if (pedal_semc_clock_ready(CCM_ANALOG_PLL_SYS, CCM_ANALOG_PFD_528, CCM_CBCDR, CCM_CCGR3)) "
+                     "g_pre |= PRE_CLOCK_READY;")
+    ok &= 0 <= ub.find("g_pre = PRE_RECORD;") < sample < ub.find("sdram_clock()")
+    ok &= "r[7] = g_pre;" in sd
+    print(("ok   " if ok else "FAIL ") + "Pedal SDRAM by default (build_pedal.py, --assets), clock checked before it is touched")
+    return bool(ok)
+
+
 def main():
     failed = 0
     with tempfile.TemporaryDirectory() as tmp:
@@ -197,6 +224,8 @@ def main():
     failed += not pedal_sysex_ok()
     print("== Pedal quiet flash writes")
     failed += not pedal_quiet_flash_ok()
+    print("== Pedal SDRAM default")
+    failed += not pedal_sdram_default_ok()
     print("== dual boot constants")
     failed += not dualboot_constants_ok()
     elf = os.path.join(FW, "build_pedal", "openrig_pedal.elf")

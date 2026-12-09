@@ -5,7 +5,7 @@
  * board's RT1011 (except the blue light above B: GPIO_EMC_41, see board_led_*), so there is nothing to read here yet; footswitch B is wired to BOOT_MODE0 and to
  * GPIO_B0_14, which is now the codec's LRCK, so it is not read either.
  *
- * SDRAM (W9825G6KH on SEMC): brought up only in a `build_pedal.py --sdram` build (sdram_pedal.c,
+ * SDRAM (W9825G6KH on SEMC): brought up unless built with `build_pedal.py --no-sdram` (sdram_pedal.c,
  * self-tested, falls back to "down"). Otherwise the SDRAM API reports "down" (features that need it
  * stay off). Either way the One's SDRAM cold-code window lives in the free top of ITCM (sdram_init).
  *
@@ -190,8 +190,9 @@ __attribute__((naked)) void board_unexpected_isr(void) {
  * last, exactly as for the One; sdram_init() copies it up before dsp_init() fills the pool. On a flash
  * boot (boot_stub "FLSH", not installed yet) it copies from flash 0x28000 instead (pedal_cold_src.h). TCM is not
  * cached and is executable, so no cache maintenance or MPU region is needed.
- * SDRAM itself comes up after the copy only in an OPENRIG_PEDAL_SDRAM build (pedal_sdram_up, data
- * only); otherwise sdram_ok() stays 0, so SDRAM-only features (looper, freeze, long delays) stay off. */
+ * SDRAM itself comes up after the copy in an OPENRIG_PEDAL_SDRAM build (the default; pedal_sdram_up, data
+ * only). If it fails, or in a --no-sdram build, sdram_ok() stays 0, so SDRAM-only features (looper, freeze,
+ * long delays) stay off. */
 #define COLD_WIN_BASE 0x00014000u
 #define COLD_WIN_SIZE 0x0000C000u
 static int g_cold;

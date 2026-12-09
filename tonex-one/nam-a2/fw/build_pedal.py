@@ -12,11 +12,12 @@ Toolchain: arm-none-eabi-gcc on PATH (Homebrew; no newlib needed, see pedal_sysi
   python3 build_pedal.py            # build, then boot (pedal must be in SDP mode: B held while 9 V goes on)
   python3 build_pedal.py --minimal  # audio path only (main_pedal.c), see --status
   python3 build_pedal.py --status   # read the status / fault / SDRAM blocks over SDP (pedal back in SDP mode)
-  --sdram                           # also bring up the 32 MB SDRAM (sdram_pedal.c: self-tested, falls back to
-                                    # "no SDRAM" on any failure; looper, Freeze, NAM align, 2 s delays)
+  --no-sdram                        # leave the 32 MB SDRAM off. By default the firmware brings it up at boot
+                                    # (sdram_pedal.c: self-tested, falls back to "no SDRAM" on any failure, audio
+                                    # carries on; looper, Freeze, NAM align, 2 s delays). --sdram is accepted (default).
   --no-cold-move                    # keep the link as it was (no pedal_cold.py section moves)
   --assets                          # also copy the build into the app (software/assets/firmware/tonex_pedal*.bin),
-                                    # the image the app's Step 3 installs on a Pedal (full build, no --sdram)
+                                    # the image the app's Step 3 installs on a Pedal (full build, with SDRAM)
 """
 import os, struct, subprocess, sys, time
 
@@ -34,7 +35,9 @@ OCRAM_IMAGE_MAX = 0x21800
 PASS1_OCRAM_LEN = 0x30000   # pass 1 only (see build()): the final link keeps OCRAM_IMAGE_MAX
 STATUS_ADDR, FAULT_ADDR = 0x2027C900, 0x2027C800
 SDRAM_REC_ADDR, SDRAM_REC_MAGIC = 0x2027C880, 0x52445350   # sdram_pedal.c boot record ("PSDR")
-SDRAM_BUILD = "--sdram" in sys.argv
+SDRAM_BUILD = "--no-sdram" not in sys.argv   # default since 2026-12-10 (flash boot with SDRAM)
+if SDRAM_BUILD is False and "--sdram" in sys.argv:
+    raise SystemExit("--sdram and --no-sdram together")
 # Must match cold.h / board_pedal.c
 COLD_WIN_BASE, COLD_WIN_SIZE = 0x00014000, 0xC000
 COLD_STAGING_ADDR, COLD_STAGING_MAX = 0x20260000, 0x2027D000 - 0x20260000
@@ -152,8 +155,8 @@ def build():
     run([OBJCOPY, "-O", "binary", "--only-section=.text.cold", elf, cold_path])
     run([SIZE, "-A", elf])
     cold_len = os.path.getsize(cold_path)
-    print("SDRAM: " + ("brought up at boot (--sdram), falls back to none on failure" if SDRAM_BUILD
-                       else "not used (add --sdram to try it)"))
+    print("SDRAM: " + ("brought up at boot, falls back to none on failure (--no-sdram leaves it off)" if SDRAM_BUILD
+                       else "not used (--no-sdram)"))
     print(f"OCRAM image {os.path.getsize(bin_path)} bytes (max {OCRAM_IMAGE_MAX - 0x40}), "
           f"cold {cold_len} bytes (max {min(COLD_WIN_SIZE, COLD_STAGING_MAX)})")
     if cold_len > min(COLD_WIN_SIZE, COLD_STAGING_MAX):
@@ -205,18 +208,28 @@ SDRAM_STAGES = {0: "up", 1: "PLL2 did not lock", 2: "SEMC clock divider stayed b
                 0x82: "stopped during the self-test (hang or fault there)"}
 
 
+def sdram_pre_text(pre):
+    """sdram_pedal.c's record word 7: what the firmware found at entry (bit 31 = the field is there)."""
+    if not pre & (1 << 31):
+        return ""
+    clock = "SEMC clock already set, left alone" if pre & 1 else "SEMC clock set by the firmware"
+    semc = "SDRAM already running (boot DCD)" if pre & 2 else "SEMC off"
+    return f" [at entry: {clock}; {semc}]"
+
+
 def sdram_record_text(sd):
-    """One line for sdram_pedal.c's boot record (magic, ok, stage, detail, size, test us, SEMC_INTR)."""
+    """One line for sdram_pedal.c's boot record (magic, ok, stage, detail, size, test us, SEMC_INTR, entry)."""
     if sd[0] != SDRAM_REC_MAGIC:
-        return "SDRAM: no record (default build, or the pedal did not get that far)"
+        return "SDRAM: no record (--no-sdram build, or the pedal did not get that far)"
     ok, stage, detail, size, us, intr = sd[1:7]
+    pre = sdram_pre_text(sd[7])
     if ok == 1:
-        return f"SDRAM: up, {size >> 20} MB, self-test {us} us"
+        return f"SDRAM: up, {size >> 20} MB, self-test {us} us{pre}"
     what = SDRAM_STAGES.get(stage, f"stage {stage}")
     extra = f", detail 0x{detail:X}" if 7 <= stage < 0x80 else ""
     if stage >= 0x80:
-        return f"SDRAM: boot stopped there ({what}); SEMC_INTR 0x{intr:X}. Use the default build (no --sdram)."
-    return f"SDRAM: DOWN ({what}{extra}); window {size >> 20} MB, SEMC_INTR 0x{intr:X}. Audio runs without it."
+        return f"SDRAM: boot stopped there ({what}); SEMC_INTR 0x{intr:X}{pre}. Use build_pedal.py --no-sdram."
+    return f"SDRAM: DOWN ({what}{extra}); window {size >> 20} MB, SEMC_INTR 0x{intr:X}{pre}. Audio runs without it."
 
 
 def status():
@@ -259,8 +272,8 @@ if __name__ == "__main__":
         sys.exit(0)
     b = build()
     if "--assets" in sys.argv:
-        if "--minimal" in sys.argv or SDRAM_BUILD:
-            raise SystemExit("--assets takes the default full build only")
+        if "--minimal" in sys.argv or not SDRAM_BUILD:
+            raise SystemExit("--assets takes the default full build only (with SDRAM)")
         import shutil
         dst = os.path.join(ROOT_DIR, "..", "software", "assets", "firmware")
         shutil.copyfile(b, os.path.join(dst, "tonex_pedal.bin"))

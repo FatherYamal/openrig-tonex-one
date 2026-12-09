@@ -80,7 +80,7 @@ pub(super) fn block_meta(blk: usize) -> (&'static str, &'static str, Color32) {
 }
 
 /// Shown on the TONEX Pedal port for features that need the SDRAM it does not (yet) report.
-const PEDAL_NEEDS_SDRAM: &str = "Needs SDRAM: not available on this TONEX Pedal build (the looper, Audio Freeze, NAM align / doubling and delays over 435 ms).";
+const PEDAL_NEEDS_SDRAM: &str = "Needs SDRAM: this TONEX Pedal reports none (its SDRAM self-test failed at boot, or its firmware leaves SDRAM off). Covers the looper, Audio Freeze, NAM align / doubling and delays over 435 ms.";
 /// Shown on the TONEX Pedal port in the footswitch, knob and light settings.
 const PEDAL_NO_FRONT_PANEL: &str = "TONEX Pedal port: the pedal's knobs, footswitches A/C, display and coloured lights are not supported yet. \
 These settings are kept with the preset but do nothing on the Pedal; MIDI CC mapping works.";
