@@ -891,6 +891,9 @@ pub struct TonexManager {
     connect_probe: Option<std::sync::mpsc::Receiver<Result<TonexMidi, String>>>,
     last_probe: Instant,
     last_ping: Instant,
+    /// Last time anything arrived from the pedal. macOS (CoreMIDI) keeps accepting sends to a port whose
+    /// device was unplugged, so a send error never comes: silence is how an unplug shows there.
+    last_rx: Instant,
     bank_path: PathBuf,
     audio_bridge: TonexAudioBridge,
     pub audio: AudioMonitorConfig,
@@ -1183,6 +1186,7 @@ impl TonexManager {
             connect_probe: None,
             last_probe: Instant::now() - Duration::from_secs(5),
             last_ping: Instant::now(),
+            last_rx: Instant::now(),
             bank_path,
             audio_bridge,
             audio: bank.audio,
@@ -1965,11 +1969,12 @@ impl TonexManager {
         self.pedal_stored = [const { None }; NUM_SLOTS];
         self.error = None;
         self.status = Some(if self.last_device_was_pedal {
-            "Connected to TONEX Pedal (OpenRig port, running from RAM)".into()
+            "Connected to TONEX Pedal (OpenRig port)".into()
         } else {
             "Connected to ToneX One".into()
         });
         self.last_ping = Instant::now();
+        self.last_rx = Instant::now();
         if self.audio.listen_enabled || self.audio.input_send_enabled {
             self.audio_bridge.update_config(self.audio.clone());
         }
@@ -2305,6 +2310,7 @@ impl TonexManager {
             if let Some(dev) = job.try_reclaim_device() {
                 self.device = Some(dev);
                 self.last_ping = Instant::now();
+                self.last_rx = Instant::now();
             } else if job.is_running() {
                 self.ctx.request_repaint_after(Duration::from_millis(40));
                 return;
@@ -2317,6 +2323,7 @@ impl TonexManager {
                 if let Some(dev) = maybe_dev {
                     self.device = Some(dev);
                     self.last_ping = Instant::now();
+                    self.last_rx = Instant::now();
                     // A verified install keeps the pedal running (no reboot): what is in flash now is
                     // the bundled image, which is what Step 1 put in RAM.
                     if matches!(
@@ -2373,6 +2380,14 @@ impl TonexManager {
             while let Some(ev) = dev.poll() {
                 events.push(ev);
             }
+        }
+        // The firmware answers the 1.5 s ping and streams level meters, so a few seconds of silence
+        // means the pedal is gone (unplugged; CoreMIDI sends to a vanished port do not fail).
+        if !events.is_empty() {
+            self.last_rx = Instant::now();
+        } else if self.last_rx.elapsed() >= Duration::from_secs(6) {
+            self.handle_disconnect();
+            return;
         }
         for ev in events {
             match ev {
