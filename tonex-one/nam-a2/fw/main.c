@@ -733,7 +733,9 @@ static void fw_compare_step(void) {
         uint32_t n = g_fwcmp.cold_len - g_fwcmp.pos;
         if (n > sizeof(buf)) n = sizeof(buf);
         if (!qspi_ro_read(COLD_FLASH_OFFSET + g_fwcmp.pos, buf, n)) { fw_compare_finish(3u); return; }
-        if (memcmp(buf, (const void *)(uintptr_t)(SDRAM_BASE + g_fwcmp.pos), n) != 0) { fw_compare_finish(1u); return; }
+        /* The cold window, not SDRAM_BASE: the Pedal links it in ITCM and has no SDRAM to read (an AXI read
+         * of the unclocked SEMC hangs the core). On the One __cold_start is SDRAM_BASE. */
+        if (memcmp(buf, (const void *)((uintptr_t)&__cold_start + g_fwcmp.pos), n) != 0) { fw_compare_finish(1u); return; }
         g_fwcmp.pos += n;
         if (g_fwcmp.pos >= g_fwcmp.cold_len) fw_compare_finish(0u);
     }
