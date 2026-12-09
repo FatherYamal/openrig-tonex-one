@@ -135,27 +135,41 @@ def pedal_sysex_ok():
 
 def pedal_quiet_flash_ok():
     """main.c: on the Pedal every preset-bank and header write fades the output out and back in
-    (QUIET_FLASH_BEGIN / END around the writes, balanced), PRESET_SET_NAME schedules the bank save
-    instead of writing at once (the One keeps the immediate save), and the 100 Hz tick writes it."""
+    (QUIET_FLASH_BEGIN / END around the writes, balanced). PRESET_SET_NAME, CLEAR_SLOT and SLOT_DRAFT 0
+    schedule one bank save instead of writing at once (the One keeps the immediate saves and SLOT_DRAFT
+    writes nothing), only on firmware run from flash, and the 100 Hz tick writes it."""
     src = open(os.path.join(FW, "main.c")).read()
     ok = True
     save = re.search(r"COLD_TEXT static int persist_save_to_flash\(void\) \{(.*?)\n\}\n", src, re.S)
     body = save.group(1) if save else ""
     ok &= body.count("QUIET_FLASH_BEGIN();") == 1 and body.count("QUIET_FLASH_END();") == 1
     ok &= body.find("QUIET_FLASH_BEGIN();") < body.find("qspi_write_sector_verified") < body.rfind("QUIET_FLASH_END();")
-    ok &= "g_name_save_pending = 0u;" in body
+    ok &= "g_bank_save_pending = 0u;" in body
     hdr = re.search(r"COLD_TEXT static uint8_t persist_save_header_settings\(void\) \{(.*?)\n\}\n", src, re.S)
     hb = hdr.group(1) if hdr else ""
     ok &= re.search(r"QUIET_FLASH_BEGIN\(\);\s*res = qspi_write_sector_verified\([^;]*;\s*QUIET_FLASH_END\(\);", hb, re.S) is not None
     name = re.search(r"case PROTO_CMD_PRESET_SET_NAME: \{(.*?)\n    \}", src, re.S)
     nb = name.group(1) if name else ""
     ped = re.search(r"#ifdef OPENRIG_BOARD_PEDAL(.*?)#else(.*?)#endif", nb, re.S)
-    ok &= bool(ped) and "g_name_save_pending = 1u;" in ped.group(1) and "persist_save_to_flash" not in ped.group(1) \
+    ok &= bool(ped) and "bank_save_later();" in ped.group(1) and "persist_save_to_flash" not in ped.group(1) \
         and "persist_save_to_flash()" in ped.group(2)
-    ok &= re.search(r"if \(g_name_save_pending && \(uint32_t\)\(tick_count - g_name_save_tick\) >= NAME_SAVE_SETTLE\) \{\s*"
+    later = re.search(r"static void bank_save_later\(void\) \{(.*?)\n\}", src, re.S)
+    lb = later.group(1) if later else ""
+    ok &= lb.find("if (!g_booted_from_flash) return;") != -1 \
+        and lb.find("if (!g_booted_from_flash) return;") < lb.find("g_bank_save_pending = 1u;")
+    ok &= "#define BANK_SAVE_LATER()   bank_save_later()" in src and "#define BANK_SAVE_LATER()   ((void)0)" in src
+    clr = re.search(r"cmd == 0x4Du && plen >= 1\) \{(.*?)\n    \} else if", src, re.S)
+    cb = clr.group(1) if clr else ""
+    cped = re.search(r"#ifdef OPENRIG_BOARD_PEDAL(.*?)#else(.*?)#endif", cb, re.S)
+    ok &= bool(cped) and "bank_save_later();" in cped.group(1) and "persist_save_to_flash" not in cped.group(1) \
+        and "persist_save_to_flash()" in cped.group(2)
+    drf = re.search(r"cmd == 0x3Eu && plen >= 2\) \{(.*?)\n    \} else if", src, re.S)
+    db = drf.group(1) if drf else ""
+    ok &= re.search(r"if \(p\[1\] & 1u\) g_draft_mask \|= [^;]*;\s*else \{ g_draft_mask &= [^;]*; BANK_SAVE_LATER\(\); \}", db) is not None
+    ok &= re.search(r"if \(g_bank_save_pending && \(uint32_t\)\(tick_count - g_bank_save_tick\) >= BANK_SAVE_SETTLE\) \{\s*"
                     r"\(void\)persist_save_to_flash\(\);", src) is not None
     ok &= "#define QUIET_FLASH_BEGIN() ((void)0)" in src  # the One: no fade, no change
-    print(("ok   " if ok else "FAIL ") + "main.c: Pedal bank / header writes fade out and in; names saved once, after they settle")
+    print(("ok   " if ok else "FAIL ") + "main.c: Pedal bank / header writes fade out and in; names, clears, saved presets: one save once they settle")
     return bool(ok)
 
 

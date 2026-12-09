@@ -1161,22 +1161,31 @@ COLD_TEXT static void quiet_flash_end(void) {
     g_quiet_owns_hold = 0u;
 }
 
-/* Preset names (PRESET_SET_NAME) arrive one per slot when the app writes a setlist: each one saving
- * the bank meant one fade per name. The save waits until no name came for NAME_SAVE_SETTLE ticks
- * (100 Hz), then the bank is written once; any other bank save on the way takes them along. */
-#define NAME_SAVE_SETTLE 100u
-static uint8_t  g_name_save_pending;
-static uint32_t g_name_save_tick;
+/* When the app writes a setlist it sends, per slot, the preset (SLOT_DRAFT 0: "this is the saved
+ * preset"), its name (PRESET_SET_NAME) or a clear (CLEAR_SLOT). Each name or clear used to save the
+ * bank (one fade each), and a preset whose name stayed the same was not saved at all. Now each of
+ * them asks for one bank save, made once nothing more came for BANK_SAVE_SETTLE ticks (100 Hz); any
+ * other bank save on the way takes them along. Firmware run from RAM saves nothing, as before. */
+#define BANK_SAVE_SETTLE 100u
+static uint8_t  g_bank_save_pending;
+static uint32_t g_bank_save_tick;
+static void bank_save_later(void) {
+    if (!g_booted_from_flash) return;
+    g_bank_save_pending = 1u;
+    g_bank_save_tick = g_ui_tick;
+}
 #define QUIET_FLASH_BEGIN() quiet_flash_begin()
 #define QUIET_FLASH_END()   quiet_flash_end()
+#define BANK_SAVE_LATER()   bank_save_later()
 #else
 #define QUIET_FLASH_BEGIN() ((void)0)
 #define QUIET_FLASH_END()   ((void)0)
+#define BANK_SAVE_LATER()   ((void)0)
 #endif
 
 COLD_TEXT static int persist_save_to_flash(void) {
 #ifdef OPENRIG_BOARD_PEDAL
-    g_name_save_pending = 0u; /* this write carries the names too */
+    g_bank_save_pending = 0u; /* this write carries what was waiting too */
 #endif
     QUIET_FLASH_BEGIN();
     codec_pins_t pins = codec_pins_save();
@@ -1535,9 +1544,8 @@ COLD_TEXT static int handle_proto_cmd(uint8_t cmd, const uint8_t *p, int plen) {
         if (slot >= DSP_NUM_SLOTS || !dsp_set_slot_name((int)slot, name)) status = PROTO_NAME_SLOT_EMPTY;
         else if (!g_booted_from_flash) status = PROTO_NAME_NOT_INSTALLED; /* RAM test: until power off */
 #ifdef OPENRIG_BOARD_PEDAL
-        else { /* written with the next bank save, at the latest NAME_SAVE_SETTLE after the last name */
-            g_name_save_pending = 1u;
-            g_name_save_tick = g_ui_tick;
+        else { /* written with the next bank save, at the latest BANK_SAVE_SETTLE after the last write */
+            bank_save_later();
             status = PROTO_NAME_STORED;
         }
 #else
@@ -1848,7 +1856,11 @@ COLD_TEXT static void handle_sysex_cmd(uint8_t cmd, const uint8_t *p, int plen) 
             g_draft_mask &= (uint16_t)~(1u << slot);
             autosave_clear_saved((uint16_t)(1u << slot));
             if (!g_booted_from_flash) status = 2u;
+#ifdef OPENRIG_BOARD_PEDAL
+            else { bank_save_later(); status = 0u; } /* saved with the next bank save */
+#else
             else status = persist_save_to_flash() ? 0u : 3u;
+#endif
         }
         uint8_t ack[8] = { 0xF0, 0x7D, 0x4E, 0x32, 0x5B, slot, status, 0xF7 };
         usb_midi_send_sysex(ack, sizeof(ack));
@@ -2079,7 +2091,7 @@ COLD_TEXT static void handle_sysex_cmd(uint8_t cmd, const uint8_t *p, int plen) 
     } else if (cmd == 0x3Eu && plen >= 2) { /* SLOT_DRAFT: <slot> <1 = holds unsaved edits | 0 = saved> */
         uint8_t slot = p[0] & 0x0Fu;
         if (p[1] & 1u) g_draft_mask |= (uint16_t)(1u << slot);
-        else g_draft_mask &= (uint16_t)~(1u << slot);
+        else { g_draft_mask &= (uint16_t)~(1u << slot); BANK_SAVE_LATER(); } /* saved: kept over power-off */
         uint8_t ack[8] = { 0xF0, 0x7D, 0x4E, 0x32, 0x7E, slot, (uint8_t)(p[1] & 1u), 0xF7 };
         usb_midi_send_sysex(ack, sizeof(ack));
     } else if (cmd == 0x3Fu && plen >= 6) { /* FX_SET_TONE: <slot|0x7F> <dly_lo> <dly_hi> <rev_lo> <rev_hi> <flags> */
@@ -3212,8 +3224,8 @@ void fw_main(void) {
 
             if (autosave_tick(st->in_peak, st->out_peak)) autosave_write();
 #ifdef OPENRIG_BOARD_PEDAL
-            if (g_name_save_pending && (uint32_t)(tick_count - g_name_save_tick) >= NAME_SAVE_SETTLE) {
-                (void)persist_save_to_flash(); /* clears g_name_save_pending */
+            if (g_bank_save_pending && (uint32_t)(tick_count - g_bank_save_tick) >= BANK_SAVE_SETTLE) {
+                (void)persist_save_to_flash(); /* clears g_bank_save_pending */
             }
 #endif
 

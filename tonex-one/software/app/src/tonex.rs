@@ -346,6 +346,23 @@ pub struct TonexSetlist {
 }
 
 /// A preset with anything in it: a name, a capture or an IR (what a push to the pedal looks at).
+/// The pedal slots a setlist push empties (firmware v1.3.49+): those the setlist leaves empty
+/// (no name, capture or IR) that still hold a preset on the pedal, most likely the previous
+/// setlist's. Slot 1 is never cleared (the pedal refuses it), and firmware that can't clear gets none.
+pub fn setlist_slots_to_clear(presets: &[TonexPreset], valid_mask: u16, clears_slots: bool) -> Vec<u8> {
+    if !clears_slots {
+        return Vec::new();
+    }
+    presets
+        .iter()
+        .enumerate()
+        .take(NUM_SLOTS)
+        .skip(1)
+        .filter(|(i, p)| (valid_mask & (1u16 << i)) != 0 && !preset_holds_something(p))
+        .map(|(i, _)| i as u8)
+        .collect()
+}
+
 pub fn preset_holds_something(p: &TonexPreset) -> bool {
     !p.name.trim().is_empty()
         || p.capture_path.is_some()
@@ -5288,6 +5305,23 @@ impl TonexManager {
                         }
                     }
                 }
+                // Slots this setlist leaves empty would keep the previous setlist's presets: empty
+                // them on the pedal too, leaving the one playing first.
+                let clear = setlist_slots_to_clear(&presets, self.valid_mask, self.pedal_fw().clears_slots());
+                if clear.contains(&self.active_slot) {
+                    self.active_slot = 0;
+                    if let Some(dev) = self.device.as_mut() {
+                        let _ = dev.select_slot(0);
+                    }
+                }
+                for &slot in &clear {
+                    if let Some(dev) = self.device.as_mut() {
+                        let _ = dev.clear_slot(slot);
+                    }
+                    self.valid_mask &= !(1u16 << slot);
+                    self.pedal_stored[slot as usize] = None;
+                    self.pedal_session.forget_name(slot);
+                }
                 if let Some(dev) = self.device.as_mut() {
                     let _ = dev.ping();
                     let _ = dev.request_fx_state();
@@ -5298,8 +5332,9 @@ impl TonexManager {
                     self.save_bank();
                 }
                 self.baseline = None;
+                let cleared = if clear.is_empty() { String::new() } else { format!(", emptied {} slot(s)", clear.len()) };
                 self.status = Some(format!(
-                    "Silently pushed {pushed} preset(s) from \"{}\" to ToneX One RAM",
+                    "Silently pushed {pushed} preset(s) from \"{}\" to ToneX One RAM{cleared}",
                     self.setlists[self.active_setlist].name
                 ));
             }
@@ -7190,6 +7225,21 @@ mod preset_data_tests {
         assert_eq!(mgr.switch_flip(Switch::LoopHalf(2), true), None, "already at half speed");
         assert_eq!(mgr.switch_flip(Switch::LoopHalf(2), false), Some(TonexAction::ToggleLooperHalf(2)));
         assert_eq!(mgr.switch_flip(Switch::LoopReverse(0), true), Some(TonexAction::ToggleLooperReverse(0)));
+    }
+
+    /// A setlist push empties the pedal slots the setlist leaves empty, never slot 1 or a slot
+    /// holding only an IR, and nothing on firmware that can't clear or in slots the pedal doesn't fill.
+    #[test]
+    fn setlist_push_empties_slots_the_setlist_leaves_empty() {
+        let mut presets = vec![TonexPreset::default(); NUM_SLOTS];
+        presets[2].name = "Mesa".into();
+        presets[4].cab1_ir_path = Some("C:/irs/v30.wav".into());
+        presets[6].capture_path = Some("C:/caps/plexi.nam".into());
+        let all = 0xFFFFu16;
+        let expect: Vec<u8> = (1..NUM_SLOTS as u8).filter(|s| ![2, 4, 6].contains(s)).collect();
+        assert_eq!(setlist_slots_to_clear(&presets, all, true), expect);
+        assert_eq!(setlist_slots_to_clear(&presets, 0b1000_0010_0000_0001, true), vec![9, 15], "only what the pedal holds");
+        assert!(setlist_slots_to_clear(&presets, all, false).is_empty(), "firmware before v1.3.49");
     }
 
     /// GitHub #26: "Clear Preset…" asks, Cancel keeps the preset, Clear empties it; slot 1 and
