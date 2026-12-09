@@ -260,6 +260,9 @@ dsp_state_t *dsp_state(void);
 
 /* Read and reset peak-hold meters since last call (for 25 fps USB MIDI meter telemetry) */
 void dsp_take_peaks(float *in_pk_out, float *out_pk_out);
+/* Heaviest audio block since the last call, in 0.1 % of the 1 ms block (resets it); *sw_state gets
+ * the preset-switch state that block ran in (0 idle, 1 prewarm, 2 fade-out, 3 hold, 4 fade-in, 5 commit). */
+uint32_t dsp_take_cpu_peak(uint8_t *sw_state);
 
 /* USB Audio callbacks */
 void dsp_on_usb_audio_rx(const int16_t *stereo_in, int num_frames);

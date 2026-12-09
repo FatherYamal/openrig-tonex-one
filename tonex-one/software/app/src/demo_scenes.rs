@@ -199,6 +199,7 @@ pub fn apply(
         "cpu-warn" => {
             tonex.cpu_pct = 94;
             tonex.cpu_warn_popup = true;
+            tonex.cpu_warn_peak = tonex.cpu_pct;
         }
         "duplicate" => {
             tonex.dup_modal = Some(DuplicateDraft {
@@ -563,6 +564,7 @@ pub fn maintain(tonex: &mut TonexManager) {
         "cpu-warn" => {
             tonex.cpu_pct = 94;
             tonex.cpu_warn_popup = true;
+            tonex.cpu_warn_peak = tonex.cpu_pct;
         }
         "tuner" => {
             tonex.tuner_active = true;

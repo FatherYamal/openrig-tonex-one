@@ -837,6 +837,9 @@ pub struct TonexTelemetry {
     pub color_idx: u8,
     /// Firmware v1.2.13+: started from flash (it is the installed firmware) or loaded into RAM.
     pub booted_from_flash: Option<bool>,
+    /// TONEX Pedal port firmware: the heaviest audio block (%) since the previous ping. `cpu_pct` is
+    /// only the last block, so a one-block spike (a preset switch) shows here.
+    pub cpu_peak: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2358,6 +2361,7 @@ fn parse_incoming(bytes: &[u8]) -> Option<TonexEvent> {
                     route_mode: bytes[19],
                     color_idx: bytes[20],
                     booted_from_flash: (bytes.len() >= 24 && bytes[21] != 0xF7 && bytes[22] != 0xF7).then(|| bytes[22] & 1 == 1),
+                    cpu_peak: (bytes.len() >= 26 && bytes[21..24].iter().all(|&x| x != 0xF7)).then(|| bytes[23] & 0x7F),
                 }));
             }
             0x6F if bytes.len() >= 7 => {
@@ -3408,7 +3412,15 @@ mod tests {
             ];
             let Some(TonexEvent::Telemetry(t3)) = parse_incoming(&pkt3) else { panic!("expected telemetry") };
             assert_eq!((t3.fw_patch, t3.booted_from_flash), (13, Some(want)));
+            assert_eq!(t3.cpu_peak, None);
         }
+
+        // 26-byte Ping reply (TONEX Pedal port): peak CPU and its switch state after the boot source
+        let pkt4 = [
+            0xF0, 0x7D, 0x4E, 0x32, 0x41, 1, 3, 16, 0, 28, 0x01, 0x00, 0x00, 64, 64, 64, 64, 64, 0, 0, 0, 45, 1, 93, 4, 0xF7,
+        ];
+        let Some(TonexEvent::Telemetry(t4)) = parse_incoming(&pkt4) else { panic!("expected telemetry") };
+        assert_eq!((t4.cpu_pct, t4.cpu_peak, t4.booted_from_flash), (28, Some(93), Some(true)));
     }
 
     #[test]

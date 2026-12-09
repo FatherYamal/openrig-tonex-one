@@ -1014,6 +1014,8 @@ pub struct TonexManager {
     pub mod1_sync: TempoSubdiv,
     pub mod2_sync: TempoSubdiv,
     pub cpu_warn_popup: bool,
+    /// The CPU reading that opened the popup (the peak while it is open), not the current one.
+    pub cpu_warn_peak: u8,
     /// "Can't add another …": shown as a modal (title, explanation) instead of changing anything.
     pub limit_prompt: Option<(String, String)>,
     /// "Two delays on: each up to 217 ms": asked before an action that would shorten a delay.
@@ -1287,6 +1289,7 @@ impl TonexManager {
             mod1_sync: TempoSubdiv::Free,
             mod2_sync: TempoSubdiv::Free,
             cpu_warn_popup: false,
+            cpu_warn_peak: 0,
             limit_prompt: None,
             delay_cap_prompt: None,
             cpu_warn_armed: true,
@@ -2542,12 +2545,7 @@ impl TonexManager {
             }
         }
         self.cpu_pct = t.cpu_pct;
-        if t.cpu_pct >= 90 && self.cpu_warn_armed {
-            self.cpu_warn_popup = true;
-            self.cpu_warn_armed = false;
-        } else if t.cpu_pct < 85 {
-            self.cpu_warn_armed = true;
-        }
+        self.note_cpu_reading(t.cpu_pct, t.cpu_peak);
         self.valid_mask = t.valid_mask;
         self.bypass = t.bypass;
         // Skip overwriting live preset scalars while a draft replay or slot switch is in flight so
@@ -3047,6 +3045,28 @@ impl TonexManager {
     /// The device is (or last was) the TONEX Pedal port.
     pub fn is_pedal(&self) -> bool {
         self.device.as_ref().map_or(self.last_device_was_pedal, TonexMidi::is_tonex_pedal)
+    }
+
+    /// The hardware's name in messages: "TONEX Pedal" or "ToneX One".
+    pub fn device_name(&self) -> &'static str {
+        if self.is_pedal() { "TONEX Pedal" } else { "ToneX One" }
+    }
+
+    /// One ping's CPU: the last block (`cur`) and, from the Pedal port, the heaviest block since the
+    /// previous ping. Opens the high-CPU popup at >= 90 % with the value that triggered it (kept at
+    /// the highest while it is open); arms again after a reading under 85 %.
+    fn note_cpu_reading(&mut self, cur: u8, peak: Option<u8>) {
+        let pk = peak.map_or(cur, |p| p.max(cur));
+        if pk >= 90 && self.cpu_warn_armed {
+            self.cpu_warn_popup = true;
+            self.cpu_warn_armed = false;
+            self.cpu_warn_peak = pk;
+        } else if pk < 85 {
+            self.cpu_warn_armed = true;
+        }
+        if self.cpu_warn_popup {
+            self.cpu_warn_peak = self.cpu_warn_peak.max(pk);
+        }
     }
 
     /// The pedal has working SDRAM (looper, Freeze, NAM align / doubling, 2 s delays). The One is
@@ -5706,6 +5726,7 @@ mod preset_data_tests {
             fw_minor: 3,
             fw_patch: 18,
             booted_from_flash: Some(true),
+            cpu_peak: None,
         };
         assert_eq!(infer_pedal_setlist_from_bank(&setlists, &t), Some(1));
 
@@ -5715,6 +5736,33 @@ mod preset_data_tests {
         t.gain = 64;
         t.color_idx = 0;
         assert_eq!(infer_pedal_setlist_from_bank(&setlists, &t), None);
+    }
+
+    /// The high-CPU popup keeps the reading that opened it: the user saw "(28%)" after a one-block
+    /// spike on a preset switch. With the Pedal port's peak byte a spike between pings counts too.
+    #[test]
+    fn cpu_warn_popup_shows_the_peak_not_the_current_reading() {
+        let mut mgr = TonexManager::new(eframe::egui::Context::default());
+        // Old firmware (no peak byte): the last block hits 93 %, the next ping 28 %.
+        mgr.note_cpu_reading(93, None);
+        assert!(mgr.cpu_warn_popup);
+        mgr.note_cpu_reading(28, None);
+        assert_eq!(mgr.cpu_warn_peak, 93, "popup keeps 93 %, not the current 28 %");
+        // Closed and calm again: armed; a spike seen only in the peak byte opens it with that value.
+        mgr.cpu_warn_popup = false;
+        mgr.note_cpu_reading(28, Some(31));
+        assert!(!mgr.cpu_warn_popup);
+        mgr.note_cpu_reading(28, Some(96));
+        assert!(mgr.cpu_warn_popup && mgr.cpu_warn_peak == 96);
+        mgr.note_cpu_reading(30, Some(98));
+        assert_eq!(mgr.cpu_warn_peak, 98, "a higher spike while open raises it");
+        // Not re-armed until a ping under 85 %: closing after a spike doesn't reopen on the next one.
+        mgr.cpu_warn_popup = false;
+        mgr.note_cpu_reading(30, Some(92));
+        assert!(!mgr.cpu_warn_popup);
+        assert_eq!(mgr.device_name(), "ToneX One");
+        mgr.last_device_was_pedal = true;
+        assert_eq!(mgr.device_name(), "TONEX Pedal");
     }
 
     /// TONEX Pedal port: features that need SDRAM or the front panel follow what the pedal has,
@@ -6003,6 +6051,7 @@ mod preset_data_tests {
             bypass: false,
             cpu_pct: 40,
             booted_from_flash: Some(false),
+            cpu_peak: None,
         });
         // Duplicate stale 0x73 arrives right after replay!
         mgr.apply_fx_state(stored_fx0);
@@ -6084,6 +6133,7 @@ mod preset_data_tests {
             route_mode: 0,
             color_idx: 0,
             booted_from_flash: Some(from_flash),
+            cpu_peak: None,
         };
 
         // 1. Pedal boots from flash on older v1.3.33 -> fw_installed is Same (for v1.3.33).

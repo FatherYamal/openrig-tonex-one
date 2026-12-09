@@ -512,6 +512,57 @@ static void dly_clear(const dly_inst_t *D, uint32_t from, uint32_t to) {
     memset(&D->buf_r[lo], 0, (to - from) * sizeof(int16_t));
 }
 
+/* OCRAM fallback (no SDRAM, e.g. the TONEX Pedal's installed build): both instances share one line,
+ * A from the bottom up, B from the top down, so a per-instance `dirty` cannot say what the other one
+ * wrote. The shared line keeps its own record instead, in line positions: [0, g_ocr_lo) and
+ * [g_ocr_hi, L) may hold echoes, [g_ocr_lo, g_ocr_hi) is silent (g_ocr_lo <= g_ocr_hi always).
+ * Up to v1.3.45 the line counted as all dirty, so starting a delay cleared up to 84 KB of OCRAM
+ * inside an audio block: a DSP CPU spike on the preset switch. Now a grow clears only what may be
+ * dirty, and fx_background_step tidies what the delays do not use. */
+static uint32_t g_ocr_lo, g_ocr_hi;
+
+static void ocr_clear(uint32_t from, uint32_t to) {
+    if (to <= from || !g_dly[0].buf_l || !g_dly[0].buf_r) return;
+    memset(&g_dly[0].buf_l[from], 0, (to - from) * sizeof(int16_t));
+    memset(&g_dly[0].buf_r[from], 0, (to - from) * sizeof(int16_t));
+}
+
+/* Instance D grows from D->len to len: clears the line positions it gains that may hold echoes. */
+static void ocr_grow(const dly_inst_t *D, uint32_t len) {
+    uint32_t a0, a1; /* the positions gained, [a0, a1) */
+    if (D->dir > 0) { a0 = (uint32_t)D->anchor + D->len; a1 = (uint32_t)D->anchor + len; }
+    else            { a0 = (uint32_t)D->anchor + 1u - len; a1 = (uint32_t)D->anchor + 1u - D->len; }
+    ocr_clear(a0, (a1 < g_ocr_lo) ? a1 : g_ocr_lo);
+    ocr_clear((a0 > g_ocr_hi) ? a0 : g_ocr_hi, a1);
+    if (D->dir > 0) {
+        /* it plays over [0, a1) now; what it cleared above g_ocr_hi lies inside that */
+        if (a1 > g_ocr_lo) g_ocr_lo = a1;
+        if (a1 > g_ocr_hi) g_ocr_hi = a1;
+    } else {
+        if (a0 < g_ocr_hi) g_ocr_hi = a0;
+        if (a0 < g_ocr_lo) g_ocr_lo = a0;
+    }
+}
+
+/* One background slice for the OCRAM line: up to max_samples of what neither delay plays. */
+static int ocr_tidy(uint32_t max_samples) {
+    const uint32_t L = DELAY_MAX_SAMPLES;
+    uint32_t top0 = g_dly[0].len, bot1 = L - g_dly[1].len;
+    if (g_ocr_lo > top0) {
+        uint32_t lo = (g_ocr_lo - top0 > max_samples) ? g_ocr_lo - max_samples : top0;
+        ocr_clear(lo, g_ocr_lo);
+        g_ocr_lo = lo;
+        return 1;
+    }
+    if (g_ocr_hi < bot1) {
+        uint32_t hi = (bot1 - g_ocr_hi > max_samples) ? g_ocr_hi + max_samples : bot1;
+        ocr_clear(g_ocr_hi, hi);
+        g_ocr_hi = hi;
+        return 1;
+    }
+    return 0;
+}
+
 /* Sets instance k's ring length. Growing clears the added samples that may hold old echoes (its
  * own echoes play on); shrinking keeps what still fits; starting from nothing begins clean.
  * Memory past `dirty` is silent already, so a delay that starts after a full reset, or after
@@ -526,8 +577,12 @@ static void dly_resize(int k, uint32_t len) {
             D->hp_l = D->hp_r = 0.0f; D->hc_l = D->hc_r = 0.0f;
             D->drain_blocks = 0u; D->trails_age = 0u;
         }
-        dly_clear(D, D->len, (len < D->dirty) ? len : D->dirty);
-        if (len > D->dirty) D->dirty = len;
+        if (g_dly_sdram_ok) {
+            dly_clear(D, D->len, (len < D->dirty) ? len : D->dirty);
+            if (len > D->dirty) D->dirty = len;
+        } else {
+            ocr_grow(D, len);
+        }
     } else if (len > 0u && D->wr >= len) {
         D->wr %= len;
     }
@@ -559,8 +614,8 @@ void fx_set_delay_needs(uint32_t n0, uint32_t n1) {
 }
 
 /* Buffers are cleared by fx_reset_state_step (fx_reset_region), not here: on SDRAM every line is
- * silent afterwards (dirty 0). The OCRAM fallback's two instances share one line, so neither can
- * tell what the other wrote: they stay all dirty (each grow clears what it adds). */
+ * silent afterwards (dirty 0). The OCRAM fallback's two instances share one line: its record is
+ * g_ocr_lo / g_ocr_hi (silent after the reset), each instance's `dirty` stays unused at the full line. */
 static void dly_layout_reset(void) {
     memset(g_dly, 0, sizeof(g_dly));
     if (g_dly_sdram_ok) {
@@ -577,11 +632,13 @@ static void dly_layout_reset(void) {
         g_dly[1].buf_l = FXRAM->dly_l; g_dly[1].buf_r = FXRAM->dly_r;
         g_dly[1].anchor = (int32_t)DELAY_MAX_SAMPLES - 1; g_dly[1].dir = -1; g_dly[1].max_len = DELAY_MAX_SAMPLES;
         g_dly[0].dirty = g_dly[1].dirty = DELAY_MAX_SAMPLES;
+        g_ocr_lo = 0u;                /* fx_reset_state_step cleared the OCRAM block first */
+        g_ocr_hi = DELAY_MAX_SAMPLES;
     }
 }
 
 int fx_background_step(uint32_t max_samples) {
-    if (!g_dly_sdram_ok) return 0;
+    if (!g_dly_sdram_ok) return ocr_tidy(max_samples);
     for (int k = 0; k < FX_TIME_INSTANCES; k++) {
         dly_inst_t *D = &g_dly[k];
         if (D->dirty <= D->len || !D->buf_l || !D->buf_r) continue;

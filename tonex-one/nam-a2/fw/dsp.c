@@ -2392,6 +2392,28 @@ static void run_block_body(uint8_t blk, uint8_t cat, uint8_t inst, float bl[DSP_
     }
 }
 
+/* The heaviest block since the last dsp_take_cpu_peak() and the switch state it ran in: one ping a
+ * second reads only the last block, so a one-block spike (a preset switch) was seen by chance. */
+static uint32_t g_cpu_peak_x10;
+static uint8_t  g_cpu_peak_sw;
+
+static void cpu_note(uint32_t cyc) {
+    g_dsp.last_block_cycles = cyc;
+    /* 1 ms @ 600 MHz = 600,000 cycles -> pct_x10 = cyc / 600 */
+    g_dsp.cpu_pct_x10 = cyc / 600u;
+    if (g_dsp.cpu_pct_x10 >= g_cpu_peak_x10) {
+        g_cpu_peak_x10 = g_dsp.cpu_pct_x10;
+        g_cpu_peak_sw  = g_sw_state;
+    }
+}
+
+uint32_t dsp_take_cpu_peak(uint8_t *sw_state) {
+    uint32_t pk = g_cpu_peak_x10;
+    if (sw_state) *sw_state = g_cpu_peak_sw;
+    g_cpu_peak_x10 = 0u;
+    return pk;
+}
+
 static void process_48_frames(const float in_mono[DSP_BLOCK_SIZE], const float dry_mono[DSP_BLOCK_SIZE],
                               float *dac_l, float *dac_r) {
     uint32_t t0 = board_cycles();
@@ -2483,9 +2505,7 @@ static void process_48_frames(const float in_mono[DSP_BLOCK_SIZE], const float d
                 }
             }
             g_dsp.out_peak *= 0.85f;
-            uint32_t cyc = board_cycles() - t0;
-            g_dsp.last_block_cycles = cyc;
-            g_dsp.cpu_pct_x10 = cyc / 600u;
+            cpu_note(board_cycles() - t0);
             return;
         }
     }
@@ -2693,10 +2713,7 @@ static void process_48_frames(const float in_mono[DSP_BLOCK_SIZE], const float d
         g_cs_step  = 0u;
     }
 
-    uint32_t cyc = board_cycles() - t0;
-    g_dsp.last_block_cycles = cyc;
-    /* 1 ms @ 600 MHz = 600,000 cycles -> pct_x10 = cyc / 600 */
-    g_dsp.cpu_pct_x10 = cyc / 600u;
+    cpu_note(board_cycles() - t0);
 }
 
 void dsp_process_hw_block(const float hw_l[DSP_BLOCK_SIZE], const float hw_r[DSP_BLOCK_SIZE],

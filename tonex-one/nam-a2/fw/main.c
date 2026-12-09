@@ -235,7 +235,10 @@ static void send_ping_reply(void) {
     uint16_t mask = dsp_valid_slot_mask();
     uint8_t cpu_pct = (uint8_t)((st->cpu_pct_x10 + 5u) / 10u);
     if (cpu_pct > 127u) cpu_pct = 127u;
-    uint8_t msg[24] = {
+    uint8_t peak_sw = 0u;
+    uint32_t peak = (dsp_take_cpu_peak(&peak_sw) + 5u) / 10u;
+    if (peak > 127u) peak = 127u;
+    uint8_t msg[26] = {
         0xF0, 0x7D, 0x4E, 0x32, 0x41,
         1, 3,                                  /* firmware v1.3 (unified with OpenRig version; patch in byte 21) */
         DSP_NUM_SLOTS,
@@ -254,6 +257,8 @@ static void send_ping_reply(void) {
         st->color_idx & 7u,
         45,                                    /* patch = 45 -> v1.3.45 Pedalboard LEDs show where the focused block is in the chain */
         g_booted_from_flash,                   /* v1.2.13+: 1 = started from flash (installed), 0 = RAM */
+        (uint8_t)peak,                         /* TONEX Pedal port: heaviest block % since the last ping */
+        peak_sw & 7u,                          /* ... and the preset-switch state it ran in */
         0xF7
     };
     usb_midi_send_sysex(msg, sizeof(msg));

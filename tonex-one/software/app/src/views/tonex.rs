@@ -341,6 +341,11 @@ pub fn show_delay_cap_popup(ctx: &egui::Context, tonex: &TonexManager, out: &mut
     }
 }
 
+/// The high-CPU popup's heading: the reading that opened it, not the current one.
+fn cpu_warn_title(device: &str, peak: u8) -> String {
+    format!("⚠ High {device} DSP CPU ({peak}%)")
+}
+
 pub fn show_cpu_warn_popup(ctx: &egui::Context, tonex: &mut TonexManager) {
     if !tonex.cpu_warn_popup {
         return;
@@ -348,12 +353,13 @@ pub fn show_cpu_warn_popup(ctx: &egui::Context, tonex: &mut TonexManager) {
     let mut close = false;
     let modal = egui::Modal::new(egui::Id::new("tonex-cpu-warn-popup")).show(ctx, |ui| {
         ui.set_width(430.0);
-        ui.heading(RichText::new(format!("⚠ High ToneX One DSP CPU ({}%)", tonex.cpu_pct)).color(theme::ERR));
+        ui.heading(RichText::new(cpu_warn_title(tonex.device_name(), tonex.cpu_warn_peak)).color(theme::ERR));
         ui.add_space(6.0);
-        ui.label(
-            "ToneX One processes audio in 1.0 ms real-time blocks at 600 MHz. \
+        ui.label(format!(
+            "{} processes audio in 1.0 ms real-time blocks at 600 MHz. \
              Up to ~90–92% CPU is completely safe, but pushing past ~95% can cause occasional audio crackles or dropouts.",
-        );
+            tonex.device_name()
+        ));
         ui.add_space(6.0);
         ui.label(
             RichText::new("Tip: Bypassed effects cost 0% CPU. To free headroom, bypass an unused effect or disable NAM 2.")
@@ -1451,8 +1457,9 @@ pub fn show_workspace(
         rig::toolbar::high_load_banner(
             ui,
             &format!(
-                "⚠ High DSP CPU ({}%): approaching ToneX One's 1.0 ms real-time budget — audio may crackle/drop out above ~95%. Bypass an effect or disable NAM 2 for more headroom.",
-                tonex.cpu_pct
+                "⚠ High DSP CPU ({}%): approaching {}'s 1.0 ms real-time budget — audio may crackle/drop out above ~95%. Bypass an effect or disable NAM 2 for more headroom.",
+                tonex.cpu_pct,
+                tonex.device_name()
             ),
         );
     }
@@ -4730,6 +4737,12 @@ fn cab_mic_drag_step(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_warn_title_names_the_device_and_the_peak() {
+        assert_eq!(cpu_warn_title("TONEX Pedal", 94), "⚠ High TONEX Pedal DSP CPU (94%)");
+        assert_eq!(cpu_warn_title("ToneX One", 91), "⚠ High ToneX One DSP CPU (91%)");
+    }
 
     /// laxu (Gear Forum #43): EQ voicings grouped. Every firmware sub-model 0..7 appears exactly once.
     #[test]
