@@ -452,7 +452,11 @@ pub fn show(
             let source_pill: Option<(String, Color32)> = if !connected {
                 None
             } else if pedal {
-                Some(("TONEX PEDAL · RAM ONLY".into(), theme::CYAN))
+                if tonex.fw_from_flash == Some(true) {
+                    Some(("TONEX PEDAL · FLASH".into(), theme::OK))
+                } else {
+                    Some(("TONEX PEDAL · RAM".into(), theme::CYAN))
+                }
             } else {
                 match (tonex.fw_from_flash, tonex.fw_installed) {
                     (Some(true), _) => Some(("INSTALLED ON FLASH".into(), theme::OK)),
@@ -771,8 +775,17 @@ pub fn show(
                     } else {
                         BtnStyle::Secondary
                     };
-                    if action_button(ui, half_w, b_lbl, connected && !busy, b_style).clicked() {
+                    // Pedal booted from flash: its first 224 KB are OpenRig, so a new copy would not be IK's
+                    // stock firmware (and validation refuses an "ORBG" image anyway). Keep the saved one.
+                    let pedal_on_flash = pedal && tonex.fw_from_flash == Some(true);
+                    let b_resp = action_button(ui, half_w, b_lbl, connected && !busy && !pedal_on_flash, b_style);
+                    if b_resp.clicked() {
                         out.push(Intent::FirmwareBackupStock);
+                    }
+                    if pedal_on_flash {
+                        b_resp.on_disabled_hover_text(
+                            "OpenRig is installed on this Pedal's flash, so a new backup would not be IK's stock firmware. Keep the saved one.",
+                        );
                     }
 
                     let r_lbl = if restore_running { "Restoring…" } else { "Restore Stock" };

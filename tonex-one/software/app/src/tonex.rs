@@ -734,8 +734,9 @@ If a ToneX One is in SDP mode now, restart the app first.";
 
 /// The firmware window's note on the TONEX Pedal port: what Step 2 does there and what is off.
 pub const PEDAL_FIRMWARE_VIEW_NOTE: &str = "TONEX Pedal port: Backup Now in Step 2 reads the Pedal's 16 MB flash (read-only) and saves a \
-verified copy of IK's stock firmware on this computer. Step 1, Restore Stock and Step 3 are for the ToneX One only and stay off: \
-the Pedal runs OpenRig from RAM (build_pedal.py), and nothing is written to its flash.";
+verified copy of IK's stock firmware on this computer; take it while IK's firmware is still on the flash. Step 1, Restore Stock and \
+Step 3 stay off on the Pedal for now: installing OpenRig to the Pedal's flash and restoring IK's firmware are done in the Pedal's \
+loader mode (B + 9 V) with the probe tools (flash_write_image.py).";
 
 pub fn block_category_title(eff_blk: usize) -> &'static str {
     match eff_blk {
