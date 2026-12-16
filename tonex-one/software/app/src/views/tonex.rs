@@ -623,7 +623,7 @@ pub fn library_body(ui: &mut egui::Ui, shell: &mut CoreShell, layout: Layout, to
                 let pulse = push_card_pulse(ui.ctx(), (tonex.active_setlist, other.as_ref().map(|o| o.0)));
                 egui::Frame::NONE
                     .fill(Color32::from_rgb(48, 38, 22).lerp_to_gamma(Color32::from_rgb(86, 64, 24), pulse))
-                    .stroke(Stroke::new(1.0 + pulse, theme::WARN.gamma_multiply(0.6 + 0.4 * pulse)))
+                    .stroke(Stroke::new(1.5, theme::WARN.gamma_multiply(0.6 + 0.6 * pulse)))
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(egui::Margin::symmetric(8, 6))
                     .show(ui, |ui| {
@@ -641,9 +641,9 @@ pub fn library_body(ui: &mut egui::Ui, shell: &mut CoreShell, layout: Layout, to
                             RichText::new(format!("Push \"{}\" to Pedal", short_name(&viewing, 18)))
                                 .size(12.0)
                                 .strong()
-                                .color(Color32::from_rgb(34, 24, 6)),
+                                .color(Color32::from_rgb(10, 36, 18)),
                         )
-                        .fill(theme::WARN)
+                        .fill(Color32::from_rgb(120, 222, 150))
                         .min_size(vec2(0.0, 26.0));
                         if ui
                             .add_enabled(!pulling, push_btn)
@@ -6599,11 +6599,11 @@ mod tests {
     }
 }
 
-/// The "not on the pedal" card's pulse, 0..1: three beats over 2.4 s when the card appears for a
-/// (viewed setlist, pedal setlist) pair, then 0. Keeps the frames coming while it beats.
+/// The "not on the pedal" card's pulse, 0..0.6: three slow breaths over 6 s when the card appears
+/// for a (viewed setlist, pedal setlist) pair, then 0. Keeps the frames coming while it beats.
 fn push_card_pulse(ctx: &egui::Context, key: (usize, Option<usize>)) -> f32 {
     const BEATS: f64 = 3.0;
-    const BEAT_S: f64 = 0.8;
+    const BEAT_S: f64 = 2.0;
     let id = egui::Id::new("tonex_push_card_since");
     let now = ctx.input(|i| i.time);
     let since = ctx.data_mut(|d| {
@@ -6618,7 +6618,7 @@ fn push_card_pulse(ctx: &egui::Context, key: (usize, Option<usize>)) -> f32 {
         return 0.0;
     }
     ctx.request_repaint();
-    (0.5 - 0.5 * (t / BEAT_S * std::f64::consts::TAU).cos()) as f32
+    (0.3 - 0.3 * (t / BEAT_S * std::f64::consts::TAU).cos()) as f32
 }
 
 /// `name` cut to `max` characters with an ellipsis, for a button.
