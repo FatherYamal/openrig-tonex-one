@@ -612,57 +612,65 @@ pub fn library_body(ui: &mut egui::Ui, shell: &mut CoreShell, layout: Layout, to
             );
 
             // If connected and viewing a setlist that is NOT the one loaded on the pedal (e.g.
-            // right after + New or Import Setlist), show an unmistakable callout with Push / Switch.
+            // right after a setlist switch, + New or Import Setlist): what the pedal plays, what is
+            // on screen, and Push as the one step forward (it replaces the pedal's 16 presets).
+            // The card pulses a few times when it appears, then stays put: browsing without
+            // pushing is a way of working, not a mistake.
             if connected && !on_pedal {
                 ui.add_space(6.0);
                 let other = tonex.other_pedal_setlist().map(|(i, n)| (i, n.to_string()));
+                let viewing = tonex.setlists[tonex.active_setlist].name.clone();
+                let pulse = push_card_pulse(ui.ctx(), (tonex.active_setlist, other.as_ref().map(|o| o.0)));
                 egui::Frame::NONE
-                    .fill(Color32::from_rgb(48, 38, 22))
-                    .stroke(Stroke::new(1.0_f32, theme::WARN.gamma_multiply(0.6)))
+                    .fill(Color32::from_rgb(48, 38, 22).lerp_to_gamma(Color32::from_rgb(86, 64, 24), pulse))
+                    .stroke(Stroke::new(1.0 + pulse, theme::WARN.gamma_multiply(0.6 + 0.4 * pulse)))
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(egui::Margin::symmetric(8, 6))
                     .show(ui, |ui| {
                         let inner_w = (panel_w - 18.0).max(80.0);
                         ui.set_width(inner_w);
-                        if let Some((_, ref p_name)) = other {
-                            ui.label(
-                                RichText::new(format!("Pedal has \"{p_name}\""))
-                                    .size(11.0)
-                                    .color(theme::WARN),
-                            );
-                        } else {
-                            ui.label(
-                                RichText::new("Not loaded on pedal yet")
-                                    .size(11.0)
-                                    .color(theme::WARN),
-                            );
+                        let head = match &other {
+                            Some((_, p_name)) => format!("Pedal plays \"{p_name}\""),
+                            None => "Not on the pedal yet".to_string(),
+                        };
+                        ui.label(RichText::new(head).size(11.5).strong().color(theme::WARN));
+                        ui.label(RichText::new(format!("You're viewing \"{viewing}\"")).size(11.0).color(theme::MUTED));
+                        ui.add_space(5.0);
+                        let pulling = tonex.pedal_pull_progress().is_some();
+                        let push_btn = egui::Button::new(
+                            RichText::new(format!("Push \"{}\" to Pedal", short_name(&viewing, 18)))
+                                .size(12.0)
+                                .strong()
+                                .color(Color32::from_rgb(34, 24, 6)),
+                        )
+                        .fill(theme::WARN)
+                        .min_size(vec2(0.0, 26.0));
+                        if ui
+                            .add_enabled(!pulling, push_btn)
+                            .on_hover_text(format!("Uploads all 16 presets of \"{viewing}\" (captures, IRs, FX chains) to ToneX One"))
+                            .clicked()
+                        {
+                            out.push(Intent::Tonex(TonexIntent::PushAllSaved));
                         }
-                        ui.add_space(4.0);
+                        let replaced = match &other {
+                            Some((_, p_name)) => format!("Replaces the 16 presets on the pedal (\"{p_name}\")."),
+                            None => "Replaces the 16 presets on the pedal.".to_string(),
+                        };
+                        ui.label(RichText::new(replaced).size(10.5).color(theme::MUTED));
+                        ui.add_space(2.0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            let pulling = tonex.pedal_pull_progress().is_some();
-                            let push_btn = egui::Button::new(
-                                RichText::new("Push to Pedal").size(11.5).color(theme::WARN),
-                            )
-                            .stroke(Stroke::new(1.0_f32, theme::WARN.gamma_multiply(0.75)));
+                            ui.spacing_mut().item_spacing.x = 10.0;
                             if ui
-                                .add_enabled(!pulling, push_btn)
-                                .on_hover_text("Upload all saved captures & FX chains in this setlist to ToneX One")
-                                .clicked()
-                            {
-                                out.push(Intent::Tonex(TonexIntent::PushAllSaved));
-                            }
-                            if ui
-                                .add_enabled(!pulling, egui::Button::new(RichText::new("Pull from Pedal").size(11.5)))
+                                .add_enabled(!pulling, egui::Button::new(RichText::new("Pull from Pedal").size(11.0).color(theme::MUTED)).frame(false))
                                 .on_hover_text("Imports all 16 stored presets (captures, IRs, names, FX chains, per-type settings & MIDI map) into a new setlist without touching your existing setlists")
                                 .clicked()
                             {
                                 out.push(Intent::Tonex(TonexIntent::AskPullAllFromPedal));
                             }
-                            if let Some((p_idx, _)) = other {
+                            if let Some((p_idx, ref p_name)) = other {
                                 if ui
-                                    .button(RichText::new("Switch back").size(11.5))
-                                    .on_hover_text("Switch back to the setlist currently loaded on the pedal")
+                                    .add(egui::Button::new(RichText::new("Switch back").size(11.0).color(theme::MUTED)).frame(false))
+                                    .on_hover_text(format!("Back to \"{p_name}\", the setlist on the pedal"))
                                     .clicked()
                                 {
                                     out.push(Intent::Tonex(TonexIntent::SelectSetlist(p_idx)));
@@ -6588,5 +6596,36 @@ mod tests {
             icon_rects[0].center().y,
             input_cal.y
         );
+    }
+}
+
+/// The "not on the pedal" card's pulse, 0..1: three beats over 2.4 s when the card appears for a
+/// (viewed setlist, pedal setlist) pair, then 0. Keeps the frames coming while it beats.
+fn push_card_pulse(ctx: &egui::Context, key: (usize, Option<usize>)) -> f32 {
+    const BEATS: f64 = 3.0;
+    const BEAT_S: f64 = 0.8;
+    let id = egui::Id::new("tonex_push_card_since");
+    let now = ctx.input(|i| i.time);
+    let since = ctx.data_mut(|d| {
+        let e = d.get_temp_mut_or_insert_with(id, || (key, now));
+        if e.0 != key {
+            *e = (key, now);
+        }
+        e.1
+    });
+    let t = now - since;
+    if !(0.0..BEATS * BEAT_S).contains(&t) {
+        return 0.0;
+    }
+    ctx.request_repaint();
+    (0.5 - 0.5 * (t / BEAT_S * std::f64::consts::TAU).cos()) as f32
+}
+
+/// `name` cut to `max` characters with an ellipsis, for a button.
+fn short_name(name: &str, max: usize) -> String {
+    if name.chars().count() <= max {
+        name.to_string()
+    } else {
+        format!("{}…", name.chars().take(max.saturating_sub(1)).collect::<String>())
     }
 }
