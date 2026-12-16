@@ -8004,6 +8004,7 @@ impl TonexManager {
     }
 
     fn push_active_setlist_to_pedal(&mut self) {
+        let started = std::time::Instant::now();
         let presets = self.presets().to_vec();
         let mut pushed = 0usize;
         self.pedal_stored = [const { None }; NUM_SLOTS];
@@ -8044,8 +8045,9 @@ impl TonexManager {
             _ => "",
         };
         self.status = Some(format!(
-            "Pushed {pushed} preset(s) from \"{}\" to ToneX One{persist_note}",
-            self.setlists[self.active_setlist].name
+            "Pushed {pushed} preset(s) from \"{}\" to ToneX One in {:.1} s{persist_note}",
+            self.setlists[self.active_setlist].name,
+            started.elapsed().as_secs_f32()
         ));
     }
 
