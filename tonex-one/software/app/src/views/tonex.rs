@@ -615,10 +615,17 @@ pub fn library_body(ui: &mut egui::Ui, shell: &mut CoreShell, layout: Layout, to
             // right after a setlist switch, + New or Import Setlist): what the pedal plays, what is
             // on screen, and Push as the one step forward (it replaces the pedal's 16 presets).
             // The card pulses a few times when it appears, then stays put: browsing without
-            // pushing is a way of working, not a mistake.
-            if connected && !on_pedal {
+            // pushing is a way of working, not a mistake. Offline it shows too (the pedal's last
+            // known setlist is not this one), with Push greyed out and why, so a hint to push never
+            // points at a button that isn't there.
+            let last_on_pedal = tonex.pedal_setlist;
+            if (connected && !on_pedal) || (!connected && last_on_pedal != Some(tonex.active_setlist)) {
                 ui.add_space(6.0);
-                let other = tonex.other_pedal_setlist().map(|(i, n)| (i, n.to_string()));
+                let other = if connected {
+                    tonex.other_pedal_setlist().map(|(i, n)| (i, n.to_string()))
+                } else {
+                    last_on_pedal.and_then(|i| tonex.setlists.get(i).map(|sl| (i, sl.name.clone())))
+                };
                 let viewing = tonex.setlists[tonex.active_setlist].name.clone();
                 let pulse = push_card_pulse(ui.ctx(), (tonex.active_setlist, other.as_ref().map(|o| o.0)));
                 egui::Frame::NONE
@@ -630,6 +637,7 @@ pub fn library_body(ui: &mut egui::Ui, shell: &mut CoreShell, layout: Layout, to
                         let inner_w = (panel_w - 18.0).max(80.0);
                         ui.set_width(inner_w);
                         let head = match &other {
+                            _ if !connected => "Pedal not connected".to_string(),
                             Some((_, p_name)) => format!("Pedal plays \"{p_name}\""),
                             None => "Not on the pedal yet".to_string(),
                         };
@@ -646,13 +654,15 @@ pub fn library_body(ui: &mut egui::Ui, shell: &mut CoreShell, layout: Layout, to
                         .fill(Color32::from_rgb(120, 222, 150))
                         .min_size(vec2(0.0, 26.0));
                         if ui
-                            .add_enabled(!pulling, push_btn)
+                            .add_enabled(connected && !pulling, push_btn)
                             .on_hover_text(format!("Uploads all 16 presets of \"{viewing}\" (captures, IRs, FX chains) to ToneX One"))
+                            .on_disabled_hover_text("Connect the pedal by USB first")
                             .clicked()
                         {
                             out.push(Intent::Tonex(TonexIntent::PushAllSaved));
                         }
                         let replaced = match &other {
+                            _ if !connected => "Connect the pedal by USB to push. It replaces the 16 presets on the pedal.".to_string(),
                             Some((_, p_name)) => format!("Replaces the 16 presets on the pedal (\"{p_name}\")."),
                             None => "Replaces the 16 presets on the pedal.".to_string(),
                         };
@@ -660,7 +670,7 @@ pub fn library_body(ui: &mut egui::Ui, shell: &mut CoreShell, layout: Layout, to
                         ui.add_space(2.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
-                            if ui
+                            if connected && ui
                                 .add_enabled(!pulling, egui::Button::new(RichText::new("Pull from Pedal").size(11.0).color(theme::MUTED)).frame(false))
                                 .on_hover_text("Imports all 16 stored presets (captures, IRs, names, FX chains, per-type settings & MIDI map) into a new setlist without touching your existing setlists")
                                 .clicked()
