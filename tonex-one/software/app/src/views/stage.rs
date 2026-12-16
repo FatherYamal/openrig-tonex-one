@@ -558,7 +558,13 @@ fn amp_knobs(ui: &mut egui::Ui, tonex: &TonexManager, m: StageMetrics, out: &mut
     let knob = |ui: &mut egui::Ui, w: f32, label: &str, src: Option<&str>, cc: u8, value: u8, col: Color32, out: &mut Vec<Intent>| {
         // With "volume follows knob" the pedal's Main knob sets the volume, not the preset.
         let follows = cc == CC_VOLUME && tonex.vol_follow_knob;
-        let shown = if follows { "pedal knob".to_owned() } else { format!("{:.1}", value as f32 * 10.0 / 127.0) };
+        let shown = if follows {
+            "pedal knob".to_owned()
+        } else if cc == CC_VOLUME {
+            format!("{:.1} · {}", value as f32 * 10.0 / 127.0, pod_midi::tonex::master_volume_label(value))
+        } else {
+            format!("{:.1}", value as f32 * 10.0 / 127.0)
+        };
         let r = big_slider(ui, w, label, src, value, &shown, col, !follows, m);
         if follows {
             r.1.on_hover_text("Volume follows the pedal's Main knob (Output card in the editor)");

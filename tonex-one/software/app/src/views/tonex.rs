@@ -2209,7 +2209,7 @@ fn flow_view(tonex: &TonexManager, in_peak: f32, out_peak: f32, in_active: bool,
     let output = IoTile {
         tag: "OUTPUT".into(),
         title: format!("Out · {}", out_short(tonex.out_mode(Output::Headphones))),
-        badge: format!("{}%", (tonex.volume as u32 * 100) / 127),
+        badge: pod_midi::tonex::master_volume_label(tonex.volume),
         color: Color32::from_rgb(75, 215, 130),
         fill: Color32::from_rgb(24, 34, 30),
         peak: out_peak,
@@ -3483,7 +3483,7 @@ fn output_inspector_card(
                         });
 
                         ui.add_space(6.0);
-                        cc_slider(ui, "Master Vol (CC 18)", CC_VOLUME, tonex.volume, midi, out);
+                        cc_slider_fmt(ui, "Master Vol (CC 18)", CC_VOLUME, tonex.volume, |v| format!("{} % · {}", (u32::from(v) * 100) / 127, pod_midi::tonex::master_volume_label(v)), midi, out);
 
                         let mut boost_cc = tonex.hp_boost_cc;
                         let b_prev = boost_cc;

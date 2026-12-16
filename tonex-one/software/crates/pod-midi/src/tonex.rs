@@ -5477,6 +5477,30 @@ pub fn parse_namb(bytes: &[u8], name: String) -> Result<ExtractedNam> {
 
 /// The NAM block Level (p[1]) for a gain in dB, and the gain it really gives. 64 is 0 dB (the
 /// default Level; the firmware plays `cc * 2 / 127`), so 127 is the most: +5.9 dB.
+/// The Master Volume (CC 18) gain in dB, as the firmware plays it (`dsp.c` master_vol_curve on
+/// CC / 127): noon is unity, full is +6 dB, below noon a cubic taper; `None` at the bottom (off).
+pub fn master_volume_db(cc: u8) -> Option<f32> {
+    let v = f32::from(cc.min(127)) / 127.0;
+    let g = if v <= 0.002 {
+        0.0
+    } else if v <= 0.5 {
+        let t = v * 2.0;
+        t * t * (0.4 + 0.6 * t)
+    } else {
+        1.0 + (v - 0.5) * 2.0
+    };
+    (g > 0.0).then(|| 20.0 * g.log10())
+}
+
+/// [`master_volume_db`] for a label: "+0.1 dB", "-15.2 dB", "Off".
+pub fn master_volume_label(cc: u8) -> String {
+    match master_volume_db(cc) {
+        Some(db) if db.abs() < 0.1 => "0.0 dB".into(),
+        Some(db) => format!("{db:+.1} dB"),
+        None => "Off".into(),
+    }
+}
+
 pub fn nam_level_cc_for_db(db: f32) -> (u8, f32) {
     if db.is_nan() {
         return (64, 0.0);
@@ -7280,5 +7304,20 @@ mod session_tests {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod master_volume_tests {
+    use super::*;
+
+    #[test]
+    fn master_volume_reads_in_db_as_the_firmware_plays_it() {
+        assert_eq!(master_volume_label(64), "0.0 dB", "the knob's middle (50 %) is unity");
+        assert_eq!(master_volume_label(127), "+6.0 dB");
+        assert_eq!(master_volume_label(0), "Off");
+        let quarter = master_volume_db(32).unwrap();
+        assert!((-16.0..-14.0).contains(&quarter), "{quarter}");
+        assert!(master_volume_db(100).unwrap() > master_volume_db(90).unwrap());
     }
 }
