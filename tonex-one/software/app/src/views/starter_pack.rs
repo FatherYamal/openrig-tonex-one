@@ -104,13 +104,14 @@ pub fn show(ctx: &egui::Context, tonex: &TonexManager, t: &Browser, install: Opt
         }
         match install.and_then(Install::outcome) {
             Some(Outcome::Installed { loaded, setlist }) => {
-                ui.label(
-                    RichText::new(format!(
-                        "{loaded} of {} presets are in the \"{setlist}\" setlist. Click Push to Pedal to load it onto the pedal.",
-                        install.map_or(0, |i| i.items.len())
-                    ))
-                    .color(theme::OK),
-                );
+                let of = install.map_or(0, |i| i.items.len());
+                // The setlist may have been renamed or deleted since: then say no name.
+                let text = if tonex.setlists.iter().any(|s| s.name == *setlist) {
+                    format!("{loaded} of {of} presets are in the \"{setlist}\" setlist. Click Push to Pedal to load it onto the pedal.")
+                } else {
+                    format!("{loaded} of {of} presets were installed.")
+                };
+                ui.label(RichText::new(text).color(theme::OK));
             }
             Some(Outcome::Unchanged(why)) => {
                 ui.label(RichText::new(why).color(theme::WARN));

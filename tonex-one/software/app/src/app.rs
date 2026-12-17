@@ -798,7 +798,7 @@ impl TonexOneRig {
     fn apply_starter_pack_install(&mut self) {
         let items = self.ui.starter_pack.items.clone();
         if self.tone3000.busy.is_none() && !items.is_empty() {
-            let inst = crate::starter_pack::Install::new(items, self.tonex.starter_pack_target());
+            let inst = crate::starter_pack::Install::new(items, self.tonex.starter_pack_target(), crate::tone3000::dirs());
             self.tone3000.request(openrig_tone3000::Request::DownloadPack(inst.jobs()));
             if self.tone3000.busy.is_some() {
                 self.starter_pack = Some(inst);

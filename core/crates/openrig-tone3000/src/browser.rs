@@ -48,6 +48,14 @@ impl Dirs {
         self.data.join("tone3000")
     }
 
+    /// Where a [`Request::DownloadPack`] puts its files: beside the downloads, not in them, so a
+    /// download again never replaces a file something already uses until the app takes the
+    /// pack (it moves the files to [`Dirs::downloads`], see [`unstage`]). Emptied when a pack
+    /// starts.
+    pub fn pack_staging(&self) -> PathBuf {
+        self.data.join("tone3000-pack-staging")
+    }
+
     /// The files starred on this computer, by their path under [`Dirs::downloads`].
     fn stars_file(&self) -> PathBuf {
         self.data.join("tone3000-stars.json")
@@ -212,6 +220,26 @@ pub enum Request {
     Star(PathBuf),
     /// Move a file on this computer (and its credit note) to the system's bin.
     Remove(PathBuf),
+}
+
+/// Moves a file a pack downloaded (under `staging`, [`Dirs::pack_staging`]) and its credit note
+/// to the same place under `downloads`, replacing what is there. Returns its new path.
+pub fn unstage(file: &Path, staging: &Path, downloads: &Path) -> std::io::Result<PathBuf> {
+    let rel = file.strip_prefix(staging).map_err(|_| std::io::Error::other("not a staged file"))?;
+    let to = downloads.join(rel);
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let note = pod_tone3000::api::provenance_path(file);
+    let note_to = pod_tone3000::api::provenance_path(&to);
+    // A rename onto an existing file fails on Windows: the old one goes first.
+    let _ = std::fs::remove_file(&to);
+    std::fs::rename(file, &to).or_else(|_| std::fs::copy(file, &to).map(|_| ()))?;
+    if note.exists() {
+        let _ = std::fs::remove_file(&note_to);
+        let _ = std::fs::rename(&note, &note_to).or_else(|_| std::fs::copy(&note, &note_to).map(|_| ()));
+    }
+    Ok(to)
 }
 
 /// What a [`Request::DownloadPack`] reports.
@@ -756,6 +784,8 @@ fn run(app: AppInfo, dirs: Dirs, key: String, jobs: Receiver<Job>, events: Sende
             match job {
                 Job::Pick(_) | Job::SignIn => unreachable!(),
                 Job::Pack(items) => {
+                    let staging = dirs.pack_staging();
+                    let _ = std::fs::remove_dir_all(&staging);
                     // A failed file doesn't stop the rest; a lost sign-in does.
                     for (i, (tone_id, wanted)) in items.iter().enumerate() {
                         if cancel.load(Ordering::Relaxed) {
@@ -766,7 +796,7 @@ fn run(app: AppInfo, dirs: Dirs, key: String, jobs: Receiver<Job>, events: Sende
                             let models = c.models(*tone_id)?;
                             let m = crate::pick::named_a2(&models, wanted.as_deref())
                                 .ok_or_else(|| Error::Other(format!("no matching A2 model in “{}”", tone.title)))?;
-                            c.download(&tone, m, &dirs.downloads())
+                            c.download(&tone, m, &staging)
                         })();
                         match one {
                             Err(Error::SignedOut) => return Err(Error::SignedOut),

@@ -2634,7 +2634,8 @@ impl TonexManager {
         if let Some(b) = self.baseline.as_ref().filter(|b| b.slot == slot) {
             return b.clone();
         }
-        if let Some(hw) = self.pedal_stored[idx].as_ref() {
+        // The pedal's stored copy is the saved one only for the setlist it plays.
+        if let Some(hw) = self.pedal_stored[idx].as_ref().filter(|_| !self.pedal_plays_another_setlist()) {
             return hw.clone();
         }
         self.preset_snapshot(slot)
@@ -4461,7 +4462,10 @@ impl TonexManager {
     fn on_autosave_state(&mut self, a: tonex::AutosaveState) {
         self.autosave = Some(a);
         let new = a.saved_mask & !self.autosave_reading;
-        if new == 0 {
+        // The shown setlist isn't the one the pedal plays (its setlist was replaced here): a preset
+        // it saved belongs to that one, not to this. Left unread and unacknowledged, so nothing
+        // of it lands in the wrong setlist.
+        if new == 0 || self.pedal_plays_another_setlist() {
             return;
         }
         self.autosave_reading |= new;
@@ -4485,7 +4489,9 @@ impl TonexManager {
             // Its per-type memory: the app's copy takes it too when this read takes the preset in.
             self.request_slot_type_mem(slot, self.autosave_reading & bit != 0);
         }
-        if slot == self.active_slot {
+        // While browsing, the pedal's stored slot is another setlist's preset: it is neither the
+        // shown slot's saved copy nor what it plays.
+        if slot == self.active_slot && !self.pedal_plays_another_setlist() {
             if let Some(s) = snap {
                 // First stored-preset readback on a freshly entered clean slot (#50): align live
                 // scalars that `0x73` doesn't carry (and that v1.3.51+ `ping()` skips for
@@ -10794,6 +10800,53 @@ mod undo_tests {
         assert!(!m.snapshots_equal(&m.effective_baseline(0), &m.live_snapshot()), "defaults differ from the preset");
         m.show_shown_slot_when_replaced();
         assert!(m.snapshots_equal(&m.effective_baseline(0), &m.live_snapshot()), "no false unsaved edit after a restart");
+        // Then the pedal reads back its own slot 01 (the old setlist's preset): it isn't the
+        // shown slot's saved copy, so it neither shows nor leaves a draft.
+        let p0 = m.presets()[0].clone();
+        let stored = pod_midi::tonex::StoredPreset {
+            gain: p0.gain,
+            bass: p0.bass.wrapping_add(9) & 0x7F,
+            mid: p0.mid,
+            treble: p0.treble,
+            volume: p0.volume.wrapping_add(7) & 0x7F,
+            color_idx: p0.color_idx,
+            route_mode: 128,
+            fx: pod_midi::tonex::TonexFxState {
+                slot: 0,
+                nam1_ready: true,
+                nam2_ready: false,
+                cab1_ir_ready: false,
+                cab2_ir_ready: false,
+                order: p0.chain_order,
+                lanes: p0.block_lane,
+                split: p0.split,
+                cab_mics: p0.cab_mics,
+                eq_ext: None,
+                knobs: None,
+                eq_cuts: None,
+                fx_tone: None,
+                mtap: None,
+                tempo: None,
+                dyneq: None,
+                nam_cal: None,
+                eq_cut_ext: None,
+                blocks: {
+                    let mut b = p0.fx;
+                    b[FX_EQ].p[0] = b[FX_EQ].p[0].wrapping_add(9) & 0x7F;
+                    b
+                },
+            },
+        };
+        m.baseline = None; // as a connect leaves it
+        m.on_stored_preset(0, Some(&stored));
+        assert_ne!(m.route_mode, 128, "the pedal's slot doesn't show");
+        m.stash_active_if_dirty();
+        assert!(m.unsaved_drafts[0].is_none(), "the pedal's own slot leaves no draft on the shown one");
+        // A preset the pedal saved on its own isn't taken into the shown setlist either.
+        let before = serde_json::to_value(&m.setlists[m.active_setlist]).unwrap();
+        m.on_autosave_state(pod_midi::tonex::AutosaveState { enabled: true, saved_mask: 1, writable: true });
+        m.on_stored_preset(0, Some(&stored));
+        assert_eq!(serde_json::to_value(&m.setlists[m.active_setlist]).unwrap(), before);
         let bank: PresetBank = serde_json::from_str(&serde_json::to_string(&PresetBank {
             pedal_setlist_replaced: m.pedal_setlist_replaced,
             ..PresetBank::default_bank()

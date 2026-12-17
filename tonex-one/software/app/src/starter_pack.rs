@@ -195,12 +195,14 @@ pub struct Install {
     pub steps: Vec<Step>,
     pub target: Option<Target>,
     pub phase: Phase,
+    /// Where the files come in, and where they go when the pack is taken (see [`Self::read_in_background`]).
+    pub dirs: openrig_tone3000::Dirs,
 }
 
 impl Install {
-    pub fn new(items: Vec<PackItem>, target: Option<Target>) -> Self {
+    pub fn new(items: Vec<PackItem>, target: Option<Target>, dirs: openrig_tone3000::Dirs) -> Self {
         let steps = vec![Step::Waiting; items.len()];
-        Self { items, steps, target, phase: Phase::Downloading }
+        Self { items, steps, target, phase: Phase::Downloading, dirs }
     }
 
     /// A download's answer for preset `i`.
@@ -226,17 +228,33 @@ impl Install {
             None => format!("{why} - no setlist was made."),
         };
         self.phase = Phase::Over(Outcome::Unchanged(note));
+        // What came is not used: its staging folder goes (off the UI thread).
+        let staging = self.dirs.pack_staging();
+        std::thread::spawn(move || {
+            let _ = std::fs::remove_dir_all(staging);
+        });
     }
 
     /// The downloads ran to the end: read the captures on a worker thread (a slow disk must not
-    /// freeze the window). `cal_fw`: see [`presets`].
+    /// freeze the window). `cal_fw`: see [`presets`]. The files came into the staging folder, so
+    /// nothing a setlist uses has changed yet: only when the pack is taken ([`takes`], the rule
+    /// [`Self::read`] goes by) do they move to the downloads, replacing older copies; else they
+    /// are dropped.
     pub fn read_in_background(&mut self, ctx: Option<egui::Context>, cal_fw: bool, level: tonex::LevelRef) {
         let (tx, rx) = channel();
         let items = self.items.clone();
         let paths = self.paths();
+        let has_target = self.target.is_some();
+        let (staging, downloads) = (self.dirs.pack_staging(), self.dirs.downloads());
         self.phase = Phase::Reading(rx);
         std::thread::spawn(move || {
-            let _ = tx.send(presets(&items, &paths, cal_fw, level));
+            let mut read = presets(&items, &paths, cal_fw, level);
+            let loaded = read.iter().filter(|r| r.is_ok()).count();
+            if takes(has_target, loaded, items.len()) {
+                unstage_all(&mut read, &staging, &downloads);
+            }
+            let _ = std::fs::remove_dir_all(&staging);
+            let _ = tx.send(read);
             if let Some(ctx) = ctx {
                 ctx.request_repaint();
             }
@@ -273,6 +291,7 @@ impl Install {
             };
             self.steps[i] = match r {
                 Ok(p) => {
+                    let path = p.capture_path.clone().map(PathBuf::from).unwrap_or(path);
                     if let Some(slot) = slots.get_mut(i) {
                         *slot = p;
                     }
@@ -282,10 +301,9 @@ impl Install {
             };
         }
         let loaded = self.done_count();
-        let all = loaded == self.items.len();
         let decision = match (&self.target, loaded) {
             (_, 0) => Decision::Keep("Nothing was downloaded - no setlist changed.".into()),
-            (Some(t), _) if !all => Decision::Keep(format!(
+            (Some(t), _) if !takes(true, loaded, self.items.len()) => Decision::Keep(format!(
                 "{loaded} of {} presets came, so the \"{}\" setlist is as it was (a replace needs the whole pack). Try Download again.",
                 self.items.len(),
                 t.before.name
@@ -321,6 +339,24 @@ impl Install {
     /// What the worker downloads: each preset's tone and model choice.
     pub fn jobs(&self) -> Vec<(u64, Option<String>)> {
         self.items.iter().map(|it| (it.tone_id, it.model.clone())).collect()
+    }
+}
+
+/// Whether an install takes what came: a replace only the whole pack, a new setlist anything.
+pub fn takes(has_target: bool, loaded: usize, total: usize) -> bool {
+    loaded > 0 && (!has_target || loaded == total)
+}
+
+/// The presets read from the staging folder, moved with their files to the downloads (where
+/// their capture paths then point). A file that can't be moved fails its preset.
+fn unstage_all(read: &mut [Result<TonexPreset, String>], staging: &Path, downloads: &Path) {
+    for r in read.iter_mut() {
+        let Ok(p) = r else { continue };
+        let Some(from) = p.capture_path.clone() else { continue };
+        match openrig_tone3000::unstage(Path::new(&from), staging, downloads) {
+            Ok(to) => p.capture_path = Some(to.to_string_lossy().into_owned()),
+            Err(e) => *r = Err(format!("couldn't keep the file: {e}")),
+        }
     }
 }
 
@@ -453,6 +489,10 @@ mod tests {
         assert!(named_a2(&[model("Old", serde_json::json!(1))], None).is_none());
     }
 
+    fn test_dirs(name: &str) -> openrig_tone3000::Dirs {
+        openrig_tone3000::Dirs { data: std::env::temp_dir().join(format!("openrig-pack-dirs-{}-{name}", std::process::id())) }
+    }
+
     fn target() -> Target {
         Target { index: 2, before: TonexSetlist { name: SETLIST_NAME.into(), slots: vec![TonexPreset::default(); NUM_SLOTS] } }
     }
@@ -461,7 +501,7 @@ mod tests {
     #[test]
     fn a_stopped_download_changes_nothing() {
         let items = parse(BUILT_IN).unwrap()[..3].to_vec();
-        let mut inst = Install::new(items, Some(target()));
+        let mut inst = Install::new(items, Some(target()), test_dirs("a"));
         inst.downloaded(1, Ok("b.nam".into()));
         inst.downloaded(0, Err("no A2 model".into()));
         assert!(inst.running());
@@ -486,7 +526,7 @@ mod tests {
             }
         };
 
-        let mut replace = Install::new(items.clone(), Some(target()));
+        let mut replace = Install::new(items.clone(), Some(target()), test_dirs("b"));
         came(&mut replace);
         let d = replace.read(vec![Ok(p("a")), Err("not an A2 capture".into()), Ok(p("c"))]);
         assert!(matches!(d, Decision::Keep(ref w) if w.contains("2 of 3")), "{d:?}");
@@ -494,7 +534,7 @@ mod tests {
         assert!(matches!(replace.steps[1], Step::Failed(_)), "not shown as installed");
         assert!(matches!(replace.outcome(), Some(Outcome::Unchanged(_))));
 
-        let mut new = Install::new(items.clone(), None);
+        let mut new = Install::new(items.clone(), None, test_dirs("c"));
         came(&mut new);
         match new.read(vec![Ok(p("a")), Err("not an A2 capture".into()), Ok(p("c"))]) {
             Decision::Commit(sl) => {
@@ -505,9 +545,75 @@ mod tests {
         new.installed(SETLIST_NAME.into());
         assert_eq!(new.outcome(), Some(&Outcome::Installed { loaded: 2, setlist: SETLIST_NAME.into() }));
 
-        let mut whole = Install::new(items, Some(target()));
+        let mut whole = Install::new(items, Some(target()), test_dirs("a"));
         came(&mut whole);
         assert!(matches!(whole.read(vec![Ok(p("a")), Ok(p("b")), Ok(p("c"))]), Decision::Commit(_)), "the whole pack replaces");
+    }
+
+    /// The pack downloads into the staging folder: a replace that doesn't take (a capture that
+    /// doesn't read) leaves the files the old setlist uses as they were; one that takes moves the
+    /// files and their notes to the downloads, where the presets then point.
+    #[test]
+    fn files_reach_the_downloads_only_when_the_pack_is_taken() {
+        let dirs = test_dirs("staging");
+        let _ = std::fs::remove_dir_all(&dirs.data);
+        let (staging, downloads) = (dirs.pack_staging(), dirs.downloads());
+        let items = parse(BUILT_IN).unwrap()[..2].to_vec();
+        let level = tonex::Board::ToneXOne.level_ref();
+        // What the old setlist uses, and what came this time (the second file isn't a capture).
+        let old = downloads.join("65227-Deluxe");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("deluxe.nam"), b"old file").unwrap();
+        let stage = |bad: bool| {
+            let a = staging.join("65227-Deluxe");
+            let b = staging.join("89797-Twin");
+            std::fs::create_dir_all(&a).unwrap();
+            std::fs::create_dir_all(&b).unwrap();
+            let pa = capture(&a, "deluxe", -20.0);
+            std::fs::write(pod_tone3000::api::provenance_path(&pa), b"{}").unwrap();
+            let pb = capture(&b, "twin", -18.0);
+            if bad {
+                std::fs::write(&pb, b"junk").unwrap();
+            }
+            [pa, pb]
+        };
+        let run = |inst: &mut Install| -> Decision {
+            inst.read_in_background(None, true, level);
+            for _ in 0..500 {
+                if let Some(d) = inst.poll() {
+                    return d;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the worker never answered");
+        };
+
+        let files = stage(true);
+        let mut replace = Install::new(items.clone(), Some(target()), dirs.clone());
+        for (i, f) in files.iter().enumerate() {
+            replace.downloaded(i, Ok(f.clone()));
+        }
+        assert!(matches!(run(&mut replace), Decision::Keep(_)));
+        assert_eq!(std::fs::read(old.join("deluxe.nam")).unwrap(), b"old file", "the old setlist's file is untouched");
+        assert!(!staging.exists(), "what came is dropped");
+
+        let files = stage(false);
+        let mut whole = Install::new(items, Some(target()), dirs.clone());
+        for (i, f) in files.iter().enumerate() {
+            whole.downloaded(i, Ok(f.clone()));
+        }
+        match run(&mut whole) {
+            Decision::Commit(sl) => {
+                let p = sl.slots[0].capture_path.clone().unwrap();
+                assert_eq!(Path::new(&p), old.join("deluxe.nam"), "the preset points into the downloads");
+                assert_ne!(std::fs::read(&p).unwrap(), b"old file", "the new file replaced the old");
+                assert!(pod_tone3000::api::provenance_path(Path::new(&p)).exists(), "its credit note came along");
+                assert!(matches!(&whole.steps[0], Step::Done(d) if d == Path::new(&p)));
+            }
+            d => panic!("{d:?}"),
+        }
+        assert!(!staging.exists());
+        let _ = std::fs::remove_dir_all(&dirs.data);
     }
 
     #[test]
@@ -575,7 +681,7 @@ mod tests {
         paths[svt] = Some(capture(&dir, "svt", -14.0));
         paths[2] = Some(dir.join("missing.nam"));
         let setlist = |cal_fw: bool| {
-            let mut inst = Install::new(items.clone(), None);
+            let mut inst = Install::new(items.clone(), None, test_dirs("c"));
             for (i, p) in paths.iter().enumerate() {
                 if let Some(p) = p {
                     inst.downloaded(i, Ok(p.clone()));
