@@ -8289,6 +8289,7 @@ impl TonexManager {
         };
         // A fresh pack opens on its first preset (Deluxe Reverb), so Push to Pedal starts there too.
         self.active_slot = 0;
+        self.selected_slot = 0;
         // On the same setlist this reloads the slot shown from the new presets.
         self.switch_setlist(idx);
         self.error = None;
@@ -10521,11 +10522,12 @@ mod undo_tests {
             sl
         };
         m.active_slot = 5;
+        m.selected_slot = 5;
         m.add_starter_pack_setlist(pack("Deluxe Reverb"));
         assert_eq!(m.setlists.len(), before + 1);
         assert_eq!(m.active_setlist, before);
         assert_eq!(m.presets()[0].name, "Deluxe Reverb");
-        assert_eq!(m.active_slot, 0, "the pack opens on its first preset, and Push starts there");
+        assert_eq!((m.active_slot, m.selected_slot), (0, 0), "the pack opens on its first preset, and Push starts there");
 
         m.pedal_setlist = Some(before);
         m.switch_setlist(0);
