@@ -401,6 +401,10 @@ mod tests {
         assert!(!crate::tonex::preset_holds_something(&sl.slots[1]), "a preset that didn't come stays empty");
         assert!(!crate::tonex::preset_holds_something(&sl.slots[2]));
         assert_eq!(sl.slots[svt].fx[FX_NAM1].p[1], tonex::nam_level_cc_for_db(-6.0).0, "the bass 6 dB under");
+        // Measured on a TONEX Pedal (guitar, hardest strumming): the JC-120 capture is quiet
+        // (-29 LUFS), so Normalized lifts it 11 dB and its clean peaks hit 0 dBFS at Level 0 dB.
+        let jc = items.iter().find(|i| i.name == "JC-120 Clean").unwrap();
+        assert_eq!(jc.level_trim_db, -8, "JC-120 under Auto-Match, not over");
         assert!(!sl.slots[svt].fx[FX_REVERB].enabled);
 
         // Firmware without NAM calibration: the Level knob carries Auto-Match.

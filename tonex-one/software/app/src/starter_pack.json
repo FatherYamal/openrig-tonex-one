@@ -1,7 +1,7 @@
 [
   {"tone_id": 65227,  "name": "Deluxe Reverb",     "style": "Clean",           "gear": "Fender Deluxe Reverb",               "creator": "sdatkinson"},
   {"tone_id": 89797,  "name": "Twin Reverb",       "style": "Clean",           "gear": "Fender '65 Twin Reverb Reissue",     "creator": "Auto Guitar Rig", "model": "_CLEAN_"},
-  {"tone_id": 10912,  "name": "JC-120 Clean",      "style": "Clean",           "gear": "Roland JC-120B Jazz Chorus",         "creator": "TONE3000",        "model": "Bright On, SM", "level_trim_db": 4},
+  {"tone_id": 10912,  "name": "JC-120 Clean",      "style": "Clean",           "gear": "Roland JC-120B Jazz Chorus",         "creator": "TONE3000",        "model": "Bright On, SM", "level_trim_db": -8},
   {"tone_id": 104093, "name": "Two-Rock Clean",    "style": "Clean",           "gear": "Two-Rock SSS",                       "creator": "AmalgamAudio"},
   {"tone_id": 88775,  "name": "Super Reverb Edge", "style": "Edge of breakup", "gear": "Fender Super Reverb 1965",           "creator": "AmalgamAudio"},
   {"tone_id": 82521,  "name": "AC30 Edge",         "style": "Edge of breakup", "gear": "Vox AC30 Top Boost 1964",            "creator": "AmalgamAudio"},
