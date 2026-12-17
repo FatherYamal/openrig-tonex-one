@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define FX_MTAP_PREFETCH 1 /* also tests the per-block window path (on for the TONEX Pedal) */
 #include "../fx.c"
 #include "../fx_plate.c" /* fx.c's ITCM section reaches the Studio Plate / Cloud tank */
 
@@ -267,6 +268,72 @@ static void test_delay_ducking_ducks_while_playing_and_blooms_in_pauses(void) {
     free(wl_off); free(wl_on);
 }
 
+/* The per-block window prefetch (g_mt_prefetch) must give exactly the per-sample reads' output:
+ * noise through original, custom, Free, modulated, split-feedback and very short taps, long enough
+ * for the line to wrap many times. */
+static uint32_t g_rng = 12345u;
+static float noise(void) { g_rng = g_rng * 1664525u + 1013904223u; return ((float)(g_rng >> 8) / 16777216.0f - 0.5f) * 0.6f; }
+
+static void run_noise(int pf, const fx_block_t *b, const mtap_unit_t *u, int n, float *out_l, float *out_r) {
+    setup();
+    g_mt_prefetch = pf;
+    g_rng = 777u;
+    for (int i = 0; i < n; i += BLK) {
+        fx_set_mtap(0, u);
+        fx_set_delay_needs(fx_delay_need(b, 0), 0u);
+        float l[BLK], r[BLK];
+        for (int j = 0; j < BLK; j++) { l[j] = noise(); r[j] = noise(); }
+        fx_process_delay(0, l, r, b);
+        memcpy(out_l + i, l, sizeof l);
+        memcpy(out_r + i, r, sizeof r);
+    }
+    g_mt_prefetch = 1;
+}
+
+static void test_prefetch_sounds_the_same(void) {
+    printf("4-Tap: reading each tap's window once per block sounds exactly like reading per sample\n");
+    enum { N = 48 * 2400 };              /* 2.4 s */
+    static float al[N], ar[N], bl[N], br[N];
+    struct { uint8_t time, fb, depth; int unit, free_mode, split; uint32_t t0; } cases[] = {
+        { 64, 64, 64, 0, 0, 0, 0 },      /* original taps, modulated */
+        { 64, 100, 0, 0, 0, 0, 0 },      /* original taps, no modulation */
+        { 0, 64, 127, 0, 0, 0, 0 },      /* shortest Time (20 ms: the first tap at 5 ms), deepest modulation */
+        { 127, 120, 127, 0, 0, 0, 0 },   /* longest Time, deepest modulation */
+        { 50, 90, 40, 1, 0, 1, 0 },      /* own taps (Sync), different feedback shares */
+        { 50, 90, 40, 1, 1, 0, 0 },      /* Free times */
+        { 50, 90, 90, 1, 1, 1, 0u },     /* Free, split feedback */
+        { 50, 90, 90, 1, 1, 0, 3u },     /* Free, first tap 3/16383 of 2 s (18 samples): per-sample */
+    };
+    for (unsigned c = 0; c < sizeof cases / sizeof cases[0]; c++) {
+        fx_block_t b = block(cases[c].time, cases[c].fb, 127, cases[c].depth);
+        mtap_unit_t u, *up = NULL;
+        if (cases[c].unit) {
+            mtap_unit_default(&u, FX_DELAY);
+            if (cases[c].free_mode) {
+                u.flags = MTAP_FLAG_FREE;
+                uint32_t ms[4] = { 90u, 210u, 333u, 480u };
+                for (int t = 0; t < 4; t++) {
+                    uint32_t v = (uint32_t)((float)ms[t] * 16383.0f / MTAP_FREE_MS_MAX + 0.5f);
+                    if (t == 0 && cases[c].t0) v = cases[c].t0;  /* raw 14-bit time */
+                    u.tap[t].time_hi = (uint8_t)(v >> 7); u.tap[t].time_lo = (uint8_t)(v & 0x7Fu);
+                }
+            }
+            if (cases[c].split) { u.tap[1].fb_cc = 40u; u.tap[3].fb_cc = 0u; }
+            u.tap[2].pan_cc = 0u;
+            up = &u;
+        }
+        run_noise(0, &b, up, N, al, ar);
+        run_noise(1, &b, up, N, bl, br);
+        int same = memcmp(al, bl, sizeof al) == 0 && memcmp(ar, br, sizeof ar) == 0;
+        if (!same) {
+            int k = 0;
+            while (k < N && al[k] == bl[k] && ar[k] == br[k]) k++;
+            printf("  case %u differs from sample %d (%g / %g)\n", c, k, (double)al[k], (double)bl[k]);
+        }
+        CHECK(same);
+    }
+}
+
 int main(void) {
     test_no_settings_is_the_original();
     test_editable_defaults_sound_the_same();
@@ -276,6 +343,7 @@ int main(void) {
     test_feedback_never_runs_away();
     test_settings_reach_the_runtime_only_when_changed();
     test_delay_ducking_ducks_while_playing_and_blooms_in_pauses();
+    test_prefetch_sounds_the_same();
     printf(g_failed ? "test_multitap: FAILED\n" : "test_multitap: all passed\n");
     return g_failed;
 }

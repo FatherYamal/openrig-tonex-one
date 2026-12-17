@@ -67,6 +67,13 @@ enum {
 #endif
 #define FX_ONOFF_STEP (1.0f / 240.0f) /* 5 ms at 48 kHz */
 
+/* 4-Tap Modulated reads each tap's window of the delay line once per block (fx.c), not per sample:
+ * the same output for about 10 % of the block less on a TONEX Pedal. The TONEX Pedal only until it is
+ * tried on a ToneX One, like FX_CLICKLESS_BLOCKS (nothing in it is board-specific). */
+#if defined(TONEX_PEDAL_IK129) && !defined(FX_MTAP_PREFETCH)
+#define FX_MTAP_PREFETCH 1
+#endif
+
 /* One sample of a 5 ms ramp towards tgt (0 or 1); heard through sw_fade_shape (no corner at either end). */
 static inline float fx_onoff_step(float v, float tgt) {
     if (v < tgt) { v += FX_ONOFF_STEP; return (v > tgt) ? tgt : v; }

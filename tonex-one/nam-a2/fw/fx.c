@@ -2319,6 +2319,35 @@ static void dly_clear_inst(dly_inst_t *D) {
     D->clear_req = 0u;
 }
 
+/* 4-Tap prefetch: the delay line is in uncached SDRAM, where every read costs about 100 cycles.
+ * Read per sample, four taps cost 2-4 reads each (interpolation): 17 % of the block on a TONEX
+ * Pedal. Each tap's window for the block (48 samples plus its drift) is contiguous in the line, so
+ * it is fetched once per block, two samples per 32-bit read, and the loop reads the copy: the same
+ * samples and the same arithmetic, so the output is unchanged. Host tests compare both paths (FX_MTAP_PREFETCH, fx.h). */
+#ifdef FX_MTAP_PREFETCH
+#define MT_WIN 64
+static int g_mt_prefetch = 1;
+
+static inline void mt_ring_fetch(const fxs_t *buf, uint32_t len, int32_t st, uint32_t n, float *out) {
+    uint32_t p = (st < 0) ? (uint32_t)(st + (int32_t)len) : (uint32_t)st;
+    while (n > 0u) {
+        uint32_t run = len - p;
+        if (run > n) run = n;
+        const fxs_t *q = buf + p;
+        uint32_t i = 0u;
+        if (((uintptr_t)q & 2u) != 0u) { out[0] = fxs_ld(q[0]); i = 1u; }
+        for (; i + 1u < run; i += 2u) {
+            union { uint32_t u; fxs_t h[2]; } v;
+            __builtin_memcpy(&v.u, q + i, 4u); /* one 32-bit read: q + i is 4-byte aligned */
+            out[i]      = fxs_ld(v.h[0]);
+            out[i + 1u] = fxs_ld(v.h[1]);
+        }
+        if (i < run) out[i] = fxs_ld(q[i]);
+        out += run; n -= run; p = 0u;
+    }
+}
+#endif
+
 __attribute__((section(".itcm"), optimize("O2")))
 void fx_process_delay_trails(int inst, float l[48], float r[48], const fx_block_t *b, int input_en) {
     dly_inst_t *D = &g_dly[inst & (FX_TIME_INSTANCES - 1)];
@@ -2418,6 +2447,31 @@ void fx_process_delay_trails(int inst, float l[48], float r[48], const fx_block_
             }
         }
     }
+#ifdef FX_MTAP_PREFETCH
+    /* Each tap's window: line positions wr - id .. wr + 47 - id (and one older for the
+     * interpolation). Only when every tap is at least a block long (else it would read samples
+     * this block writes), the line runs forwards (SDRAM) and the windows fit; else per sample. */
+    float   mt_wl[4][MT_WIN], mt_wr[4][MT_WIN];
+    int32_t mt_off[4];
+    int     mt_pf = (mode == 6u) && g_mt_prefetch && s == 1 && mt_cnt > 0;
+    for (int k = 0; k < mt_cnt && mt_pf; k++) {
+        float a = mt_dm[k], z = mt_dm[k] + 47.0f * mt_ddm[k];
+        if (a > z) { float t = a; a = z; z = t; }
+        if (a < 4.0f) a = 4.0f;
+        if (a >= mt_max_dm) a = mt_max_dm;
+        if (z < 4.0f) z = 4.0f;
+        if (z >= mt_max_dm) z = mt_max_dm;
+        int32_t id_lo = (int32_t)a - 1, id_hi = (int32_t)z + 1;
+        if (id_lo < 48) { mt_pf = 0; break; }
+        if (id_hi > (int32_t)len - 2) id_hi = (int32_t)len - 2;
+        uint32_t n = (uint32_t)(49 + id_hi - id_lo);
+        if (n > MT_WIN) { mt_pf = 0; break; }
+        mt_off[k] = id_hi + 1;
+        int32_t st = (int32_t)wr - mt_off[k];
+        mt_ring_fetch(dl, len, st, n, mt_wl[k]);
+        mt_ring_fetch(dr, len, st, n, mt_wr[k]);
+    }
+#endif
 
     /* Delay wet ducking (v1.3.67): tracks dry input peak relative to g_time_lvl and smoothly ducks
      * only the wet output mix (never the feedback loop) so repeats bloom cleanly in pauses. */
@@ -2468,8 +2522,27 @@ void fx_process_delay_trails(int inst, float l[48], float r[48], const fx_block_
                 if (dm >= mt_max_dm) dm = mt_max_dm;
                 uint32_t id = (uint32_t)dm;
                 float fr = dm - (float)id;
-                uint32_t r0 = (wr >= id) ? (wr - id) : (wr + len - id);
                 float sl, sr;
+#ifdef FX_MTAP_PREFETCH
+                if (mt_pf) {
+                    const int32_t j0 = i - (int32_t)id + mt_off[k];
+                    if (fr < 1e-4f) {
+                        sl = mt_wl[k][j0];
+                        sr = mt_wr[k][j0];
+                    } else {
+                        sl = mt_wl[k][j0] * (1.0f - fr) + mt_wl[k][j0 - 1] * fr;
+                        sr = mt_wr[k][j0] * (1.0f - fr) + mt_wr[k][j0 - 1] * fr;
+                    }
+                    sum_l += sl * mt_gl[k];
+                    sum_r += sr * mt_gr[k];
+                    if (split_fb) {
+                        fsum_l += sl * mt_fgl[k];
+                        fsum_r += sr * mt_fgr[k];
+                    }
+                    continue;
+                }
+#endif
+                uint32_t r0 = (wr >= id) ? (wr - id) : (wr + len - id);
                 if (fr < 1e-4f) {
                     sl = fxs_ld(dl[s * (int32_t)r0]);
                     sr = fxs_ld(dr[s * (int32_t)r0]);
