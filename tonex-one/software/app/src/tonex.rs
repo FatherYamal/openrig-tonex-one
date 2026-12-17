@@ -2354,6 +2354,7 @@ impl TonexManager {
             mgr.drafts_store = Some(store);
             mgr.restore_drafts(file);
         }
+        mgr.show_shown_slot_when_replaced();
         if !offline {
             // Automatic pre-upgrade full backup on first launch of a new app version, BEFORE
             // any migration or save can touch `tonex_presets.json`.
@@ -8347,6 +8348,23 @@ impl TonexManager {
         name
     }
 
+    /// With `pedal_setlist_replaced` the app browses from the start: no pedal report will fill the
+    /// live preset, so it is the shown slot's (its draft, else its saved copy) at once. Else the
+    /// live state stays the start-up defaults, which would read as unsaved edits.
+    fn show_shown_slot_when_replaced(&mut self) {
+        if !self.pedal_setlist_replaced {
+            return;
+        }
+        let slot = self.active_slot.min(NUM_SLOTS as u8 - 1);
+        let base = self.preset_snapshot(slot);
+        match self.unsaved_drafts[slot as usize].clone() {
+            Some(draft) => self.set_from_snapshot(&draft),
+            None => self.set_from_snapshot(&base),
+        }
+        self.baseline = Some(base);
+        self.sync_live_ir_from_preset(slot);
+    }
+
     /// Waits for the bank write queued, if any (closing).
     pub fn flush_bank(&self) {
         self.bank_writer.flush();
@@ -10764,6 +10782,18 @@ mod undo_tests {
         assert_eq!(m.pedal_setlist, None);
         assert!(m.pedal_setlist_replaced);
         assert!(m.pedal_plays_another_setlist(), "the browsing guard holds with no setlist on the pedal");
+
+        // A restart with the flag: the live preset starts as defaults, and nothing from the pedal
+        // fills it while browsing. The shown slot is loaded, so no unsaved edit appears.
+        m.fx = default_fx_blocks();
+        m.nam_cal = Default::default();
+        m.baseline = None;
+        m.unsaved_drafts = [const { None }; NUM_SLOTS];
+        m.setlists[m.active_setlist].slots[0].fx[FX_REVERB].enabled = true;
+        m.setlists[m.active_setlist].slots[0].fx[FX_EQ].enabled = false;
+        assert!(!m.snapshots_equal(&m.effective_baseline(0), &m.live_snapshot()), "defaults differ from the preset");
+        m.show_shown_slot_when_replaced();
+        assert!(m.snapshots_equal(&m.effective_baseline(0), &m.live_snapshot()), "no false unsaved edit after a restart");
         let bank: PresetBank = serde_json::from_str(&serde_json::to_string(&PresetBank {
             pedal_setlist_replaced: m.pedal_setlist_replaced,
             ..PresetBank::default_bank()
