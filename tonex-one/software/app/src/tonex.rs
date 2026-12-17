@@ -8347,6 +8347,11 @@ impl TonexManager {
         name
     }
 
+    /// Waits for the bank write queued, if any (closing).
+    pub fn flush_bank(&self) {
+        self.bank_writer.flush();
+    }
+
     /// `base`, or `base (2)`, `base (3)`… : a setlist name not in use.
     fn unique_setlist_name(&self, base: &str) -> String {
         let free = |n: &str| !self.setlists.iter().any(|s| s.name.eq_ignore_ascii_case(n));
@@ -10622,6 +10627,42 @@ mod undo_tests {
 
     fn set(m: &mut TonexManager, block: usize, pidx: usize, value: u8) {
         m.apply(TonexIntent::SetFxParam { block, pidx, value });
+    }
+
+    /// The bank goes to disk off the UI thread: the newest bank wins, the one before it becomes
+    /// the `.bak`, and a flush (the manager dropping) waits for the write.
+    #[test]
+    fn the_bank_writer_keeps_the_newest_bank_and_the_one_before() {
+        let dir = std::env::temp_dir().join(format!("openrig-bank-writer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tonex_presets.json");
+        let w = BankWriter::default();
+        w.write(&path, b"first".to_vec());
+        w.flush();
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        for i in 0..50 {
+            w.write(&path, format!("edit {i}").into_bytes());
+        }
+        w.flush();
+        assert_eq!(std::fs::read(&path).unwrap(), b"edit 49", "the newest wins");
+        let bak = std::fs::read(path.with_extension("json.bak")).unwrap();
+        assert!(bak.starts_with(b"first") || bak.starts_with(b"edit "), "the one before is the .bak");
+        w.write(&path, b"after a flush".to_vec());
+        drop(w); // no flush: the thread still finishes the queued write when the sender goes
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(std::fs::read(&path).unwrap(), b"after a flush");
+
+        // Through the manager: a save, then the manager dropped, is on disk.
+        let mut m = TonexManager::new(egui::Context::default());
+        m.keep_bank_files = false;
+        m.bank_path = path.clone();
+        m.setlists[0].name = "Saved by the writer".into();
+        m.save_bank();
+        drop(m);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("Saved by the writer"), "flushed when the manager drops");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn pack(name: &str) -> TonexSetlist {

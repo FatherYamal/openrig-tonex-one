@@ -585,6 +585,12 @@ impl RigModule for TonexOneRig {
 
     /// Android's Back: leaves Stage view, closes the "more" sheet or the setlist drawer, or goes
     /// from a block's settings back to the chain (phone); else the app goes to the background.
+    /// The bank is written on a thread of its own: it is on disk before the window goes, whether
+    /// or not the manager is dropped after this.
+    fn on_exit(&mut self, _shell: &mut CoreShell) {
+        self.tonex.flush_bank();
+    }
+
     fn on_back(&mut self, ctx: &egui::Context, shell: &mut CoreShell) -> bool {
         if self.tonex.push_setlist_prompt.is_some() {
             self.tonex.push_setlist_prompt = None;
