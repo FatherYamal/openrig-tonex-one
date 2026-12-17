@@ -7,8 +7,6 @@ pub enum Intent {
     Tone3000(openrig_tone3000::Request),
     /// A TONE3000 file to load (already on this computer: the window's Load).
     Tone3000Load(openrig_tone3000::Loaded),
-    /// Open the TONE3000 window (the starter pack's "not set up yet").
-    OpenTone3000,
     /// Open the starter-pack window.
     StarterPackOpen,
     /// Download the starter pack and make it a setlist.

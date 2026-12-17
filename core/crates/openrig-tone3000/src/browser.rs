@@ -219,8 +219,19 @@ pub enum Request {
 pub enum PackEvent {
     /// One file: its index in the list, and the file or why not.
     Item(usize, Result<PathBuf, String>),
-    /// The downloads ended (all done, stopped or failed).
-    Over,
+    /// The downloads ended, and how.
+    Over(PackEnd),
+}
+
+/// How a [`Request::DownloadPack`] ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackEnd {
+    /// Every file has an answer (some may be errors).
+    Complete,
+    /// Stop was clicked: the files after it have no answer.
+    Stopped,
+    /// The run broke off (signed out, an internal error): the files after it have no answer.
+    Failed(String),
 }
 
 enum Job {
@@ -686,7 +697,7 @@ impl Browser {
                 }
                 Event::Info(i) => self.info = Some(i),
                 Event::Pack(p) => {
-                    if matches!(p, PackEvent::Over) {
+                    if matches!(p, PackEvent::Over(_)) {
                         self.rescan();
                     }
                     self.pack.push(p);
@@ -812,7 +823,14 @@ fn run(app: AppInfo, dirs: Dirs, key: String, jobs: Receiver<Job>, events: Sende
             Err(Error::Other(format!("TONE3000 stopped with an internal error: {what}")))
         });
         if is_pack {
-            send(Event::Pack(PackEvent::Over)); // whatever happened: the app must not wait for good
+            // Whatever happened, the app must not wait for good, and must know whether the list
+            // ran to its end: a stopped or broken-off pack is not a whole one.
+            let end = match &result {
+                _ if cancel.load(Ordering::Relaxed) => PackEnd::Stopped,
+                Ok(()) => PackEnd::Complete,
+                Err(e) => PackEnd::Failed(e.to_string()),
+            };
+            send(Event::Pack(PackEvent::Over(end)));
         }
         if let Err(e) = result {
             if e == Error::SignedOut {

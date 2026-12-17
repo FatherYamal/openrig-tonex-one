@@ -11,7 +11,9 @@ use pod_midi::tonex::{
     FX_MOD, FX_MOD2, FX_NAM1, FX_PITCH, FX_REVERB, NUM_SLOTS,
 };
 use serde::Deserialize;
+use eframe::egui;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver};
 
 const BUILT_IN: &str = include_str!("starter_pack.json");
 
@@ -119,6 +121,16 @@ pub fn items() -> Vec<PackItem> {
         .unwrap_or_else(|| parse(BUILT_IN).expect("built-in starter pack parses"))
 }
 
+/// [`items`] on a worker thread (it reads a file): the answer comes on the returned channel.
+pub fn items_in_background(ctx: egui::Context) -> Receiver<Vec<PackItem>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(items());
+        ctx.request_repaint();
+    });
+    rx
+}
+
 fn parse(text: &str) -> Result<Vec<PackItem>, serde_json::Error> {
     let mut v: Vec<PackItem> = serde_json::from_str(text)?;
     v.truncate(NUM_SLOTS);
@@ -129,49 +141,177 @@ fn parse(text: &str) -> Result<Vec<PackItem>, serde_json::Error> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     Waiting,
+    /// Downloaded; not read yet.
+    Downloaded(PathBuf),
+    /// Downloaded and read: it is a preset of the pack.
     Done(PathBuf),
     Failed(String),
-    /// The download was stopped before this one.
+    /// The download was stopped (or broke off) before this one.
     Skipped,
 }
 
-/// A download in progress (or finished): the presets and where each stands.
+/// The setlist an install replaces, as the user confirmed it when the download started. At the end
+/// it is found by these contents, not by its name: a setlist renamed "Starter pack" meanwhile is
+/// not it, and one edited meanwhile is left alone.
 #[derive(Debug, Clone)]
+pub struct Target {
+    pub index: usize,
+    pub before: TonexSetlist,
+}
+
+/// Where an install stands.
+#[derive(Debug)]
+pub enum Phase {
+    Downloading,
+    /// The downloads came; a worker reads the captures (off the UI thread).
+    Reading(Receiver<Vec<Result<TonexPreset, String>>>),
+    /// Over: what the window says about it.
+    Over(Outcome),
+}
+
+/// How an install ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// The setlist was made or replaced with `loaded` of the pack's presets.
+    Installed { loaded: usize, setlist: String },
+    /// Nothing changed (stopped, broken off, or not every preset came for a replace).
+    Unchanged(String),
+}
+
+/// What to do with the presets that came (see [`Install::read`]).
+#[derive(Debug, Clone)]
+pub enum Decision {
+    /// Make (or, with a target, replace) the setlist.
+    Commit(TonexSetlist),
+    /// Keep every setlist as it is, and why.
+    Keep(String),
+}
+
+/// A download in progress (or finished): the presets, where each stands, and the setlist it
+/// replaces (none: it makes a new one).
+#[derive(Debug)]
 pub struct Install {
     pub items: Vec<PackItem>,
     pub steps: Vec<Step>,
-    /// The download worker finished (every preset has an answer, or it was stopped).
-    pub over: bool,
+    pub target: Option<Target>,
+    pub phase: Phase,
 }
 
 impl Install {
-    pub fn new(items: Vec<PackItem>) -> Self {
+    pub fn new(items: Vec<PackItem>, target: Option<Target>) -> Self {
         let steps = vec![Step::Waiting; items.len()];
-        Self { items, steps, over: false }
+        Self { items, steps, target, phase: Phase::Downloading }
     }
 
     /// A download's answer for preset `i`.
     pub fn downloaded(&mut self, i: usize, result: Result<PathBuf, String>) {
         if let Some(s) = self.steps.get_mut(i) {
             *s = match result {
-                Ok(path) => Step::Done(path),
+                Ok(path) => Step::Downloaded(path),
                 Err(e) => Step::Failed(e),
             };
         }
     }
 
-    /// The downloads ended: what never got an answer was skipped.
-    pub fn end(&mut self) {
-        self.over = true;
+    /// The downloads ended without reaching the end of the list (Stop, or the run broke off):
+    /// nothing changes, whatever came. The files stay in the downloads folder.
+    pub fn stopped(&mut self, why: &str) {
         for s in &mut self.steps {
             if *s == Step::Waiting {
                 *s = Step::Skipped;
             }
         }
+        let note = match &self.target {
+            Some(t) => format!("{why} - the \"{}\" setlist is as it was.", t.before.name),
+            None => format!("{why} - no setlist was made."),
+        };
+        self.phase = Phase::Over(Outcome::Unchanged(note));
     }
 
-    pub fn finished(&self) -> bool {
-        self.over
+    /// The downloads ran to the end: read the captures on a worker thread (a slow disk must not
+    /// freeze the window). `cal_fw`: see [`presets`].
+    pub fn read_in_background(&mut self, ctx: Option<egui::Context>, cal_fw: bool, level: tonex::LevelRef) {
+        let (tx, rx) = channel();
+        let items = self.items.clone();
+        let paths = self.paths();
+        self.phase = Phase::Reading(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(presets(&items, &paths, cal_fw, level));
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// The presets the worker read, once it has: what to do with them.
+    pub fn poll(&mut self) -> Option<Decision> {
+        let Phase::Reading(rx) = &self.phase else { return None };
+        match rx.try_recv() {
+            Ok(read) => Some(self.read(read)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.stopped("Reading the captures failed");
+                None
+            }
+        }
+    }
+
+    /// The downloaded files, by preset (`None`: none came).
+    fn paths(&self) -> Vec<Option<PathBuf>> {
+        self.steps.iter().map(|s| if let Step::Downloaded(p) = s { Some(p.clone()) } else { None }).collect()
+    }
+
+    /// Takes in what the captures read as: a file that doesn't load fails its preset (it is not
+    /// counted as installed). A replace happens only with the whole pack, so a setlist the user
+    /// has is never traded for one with empty slots; a new setlist takes what came.
+    pub fn read(&mut self, read: Vec<Result<TonexPreset, String>>) -> Decision {
+        let mut slots = vec![TonexPreset::default(); NUM_SLOTS];
+        for (i, r) in read.into_iter().enumerate().take(self.steps.len()) {
+            let path = match &self.steps[i] {
+                Step::Downloaded(p) => p.clone(),
+                _ => continue,
+            };
+            self.steps[i] = match r {
+                Ok(p) => {
+                    if let Some(slot) = slots.get_mut(i) {
+                        *slot = p;
+                    }
+                    Step::Done(path)
+                }
+                Err(e) => Step::Failed(e),
+            };
+        }
+        let loaded = self.done_count();
+        let all = loaded == self.items.len();
+        let decision = match (&self.target, loaded) {
+            (_, 0) => Decision::Keep("Nothing was downloaded - no setlist changed.".into()),
+            (Some(t), _) if !all => Decision::Keep(format!(
+                "{loaded} of {} presets came, so the \"{}\" setlist is as it was (a replace needs the whole pack). Try Download again.",
+                self.items.len(),
+                t.before.name
+            )),
+            _ => Decision::Commit(TonexSetlist { name: SETLIST_NAME.into(), slots }),
+        };
+        if let Decision::Keep(why) = &decision {
+            self.phase = Phase::Over(Outcome::Unchanged(why.clone()));
+        }
+        decision
+    }
+
+    /// The setlist was made or replaced (under the name `setlist`).
+    pub fn installed(&mut self, setlist: String) {
+        self.phase = Phase::Over(Outcome::Installed { loaded: self.done_count(), setlist });
+    }
+
+    pub fn running(&self) -> bool {
+        !matches!(self.phase, Phase::Over(_))
+    }
+
+    pub fn outcome(&self) -> Option<&Outcome> {
+        match &self.phase {
+            Phase::Over(o) => Some(o),
+            _ => None,
+        }
     }
 
     pub fn done_count(&self) -> usize {
@@ -182,27 +322,27 @@ impl Install {
     pub fn jobs(&self) -> Vec<(u64, Option<String>)> {
         self.items.iter().map(|it| (it.tone_id, it.model.clone())).collect()
     }
+}
 
-    /// The setlist of what came: each downloaded capture in its own slot (the pack's order), the
-    /// slots of the others empty. `cal_fw`: the firmware has NAM calibration (Normalized output
-    /// from the capture's loudness), else the Level knob carries Auto-Match.
-    pub fn setlist(&self, cal_fw: bool) -> TonexSetlist {
-        let mut slots = vec![TonexPreset::default(); NUM_SLOTS];
-        for (i, (it, s)) in self.items.iter().zip(&self.steps).enumerate().take(NUM_SLOTS) {
-            if let Step::Done(path) = s {
-                if let Some(p) = preset(it, path, cal_fw) {
-                    slots[i] = p;
-                }
-            }
-        }
-        TonexSetlist { name: SETLIST_NAME.into(), slots }
-    }
+/// Each downloaded capture as its pack preset (the pack's order): `Err` for a file that isn't an
+/// A2 capture, and for a preset that wasn't downloaded. `cal_fw`: the firmware has NAM calibration
+/// (Normalized output from the capture's loudness), else the Level knob carries Auto-Match. Reads
+/// the files: call it off the UI thread. `level`: the pedal's reference levels (Input Cal).
+pub fn presets(items: &[PackItem], paths: &[Option<PathBuf>], cal_fw: bool, level: tonex::LevelRef) -> Vec<Result<TonexPreset, String>> {
+    items
+        .iter()
+        .zip(paths)
+        .map(|(it, path)| match path {
+            Some(path) => preset(it, path, cal_fw, level).ok_or_else(|| "the file isn't an A2 capture this pedal loads".to_string()),
+            None => Err("not downloaded".into()),
+        })
+        .collect()
 }
 
 /// One pack preset: the capture in NAM 1 at Auto-Match loudness (plus the item's trim), no cabs
 /// (the captures are full rigs), the item's effects, and the tone credited in the notes. `None`
 /// for a file that isn't an A2 capture.
-pub fn preset(item: &PackItem, path: &Path, cal_fw: bool) -> Option<TonexPreset> {
+pub fn preset(item: &PackItem, path: &Path, cal_fw: bool, level: tonex::LevelRef) -> Option<TonexPreset> {
     let ex = tonex::extract_a2lite_with_meta(path).ok()?;
     let mut p = TonexPreset { name: item.name.clone(), ..TonexPreset::default() };
     p.capture_path = Some(path.to_string_lossy().into_owned());
@@ -238,7 +378,7 @@ pub fn preset(item: &PackItem, path: &Path, cal_fw: bool) -> Option<TonexPreset>
             u.out_mode = TonexNamOutMode::Normalized;
             u.out_db10 = tonex::nam_out_norm_db10(lufs);
             u.in_cal_on = ex.input_level_dbu.is_some();
-            u.in_db10 = ex.input_level_dbu.map(tonex::nam_in_cal_db10).unwrap_or(0);
+            u.in_db10 = ex.input_level_dbu.map(|d| tonex::nam_in_cal_db10(level, d)).unwrap_or(0);
             p.fx[FX_NAM1].p[1] = tonex::nam_level_cc_for_db(trim).0;
         } else {
             // Older firmware: the Level knob matches the loudness (as a load does there).
@@ -313,18 +453,61 @@ mod tests {
         assert!(named_a2(&[model("Old", serde_json::json!(1))], None).is_none());
     }
 
+    fn target() -> Target {
+        Target { index: 2, before: TonexSetlist { name: SETLIST_NAME.into(), slots: vec![TonexPreset::default(); NUM_SLOTS] } }
+    }
+
+    /// Stop (or a run that broke off) changes nothing, whatever came before it.
     #[test]
-    fn a_download_ends_with_what_never_came_skipped() {
+    fn a_stopped_download_changes_nothing() {
         let items = parse(BUILT_IN).unwrap()[..3].to_vec();
-        let mut inst = Install::new(items);
+        let mut inst = Install::new(items, Some(target()));
         inst.downloaded(1, Ok("b.nam".into()));
         inst.downloaded(0, Err("no A2 model".into()));
-        assert!(!inst.finished());
-        inst.end();
-        assert!(inst.finished());
+        assert!(inst.running());
+        inst.stopped("Stopped");
+        assert!(!inst.running());
         assert_eq!(inst.steps[2], Step::Skipped);
-        assert_eq!(inst.done_count(), 1);
+        assert_eq!(inst.done_count(), 0, "downloaded is not installed");
+        assert!(matches!(inst.outcome(), Some(Outcome::Unchanged(w)) if w.contains("as it was")), "{:?}", inst.outcome());
+        assert!(inst.poll().is_none(), "nothing to commit");
         assert_eq!(inst.jobs()[1].0, 89797);
+    }
+
+    /// A file that doesn't read as a capture fails its preset; a replace needs every preset, a new
+    /// setlist takes what came.
+    #[test]
+    fn only_presets_that_load_count_and_a_replace_needs_them_all() {
+        let items = parse(BUILT_IN).unwrap()[..3].to_vec();
+        let p = |name: &str| TonexPreset { name: name.into(), ..TonexPreset::default() };
+        let came = |inst: &mut Install| {
+            for i in 0..3 {
+                inst.downloaded(i, Ok(format!("{i}.nam").into()));
+            }
+        };
+
+        let mut replace = Install::new(items.clone(), Some(target()));
+        came(&mut replace);
+        let d = replace.read(vec![Ok(p("a")), Err("not an A2 capture".into()), Ok(p("c"))]);
+        assert!(matches!(d, Decision::Keep(ref w) if w.contains("2 of 3")), "{d:?}");
+        assert_eq!(replace.done_count(), 2);
+        assert!(matches!(replace.steps[1], Step::Failed(_)), "not shown as installed");
+        assert!(matches!(replace.outcome(), Some(Outcome::Unchanged(_))));
+
+        let mut new = Install::new(items.clone(), None);
+        came(&mut new);
+        match new.read(vec![Ok(p("a")), Err("not an A2 capture".into()), Ok(p("c"))]) {
+            Decision::Commit(sl) => {
+                assert_eq!((sl.slots[0].name.as_str(), sl.slots[1].name.as_str(), sl.slots[2].name.as_str()), ("a", "", "c"));
+            }
+            d => panic!("{d:?}"),
+        }
+        new.installed(SETLIST_NAME.into());
+        assert_eq!(new.outcome(), Some(&Outcome::Installed { loaded: 2, setlist: SETLIST_NAME.into() }));
+
+        let mut whole = Install::new(items, Some(target()));
+        came(&mut whole);
+        assert!(matches!(whole.read(vec![Ok(p("a")), Ok(p("b")), Ok(p("c"))]), Decision::Commit(_)), "the whole pack replaces");
     }
 
     #[test]
@@ -385,14 +568,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("openrig-starter-pack-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let items = parse(BUILT_IN).unwrap();
-        let mut inst = Install::new(items.clone());
+        let level = tonex::Board::ToneXOne.level_ref();
         let svt = items.iter().position(|i| i.name == "Ampeg SVT").unwrap();
-        inst.downloaded(0, Ok(capture(&dir, "deluxe", -20.0)));
-        inst.downloaded(svt, Ok(capture(&dir, "svt", -14.0)));
-        inst.downloaded(1, Err("no A2 model".into()));
-        inst.end();
-
-        let sl = inst.setlist(true);
+        let mut paths = vec![None; items.len()];
+        paths[0] = Some(capture(&dir, "deluxe", -20.0));
+        paths[svt] = Some(capture(&dir, "svt", -14.0));
+        paths[2] = Some(dir.join("missing.nam"));
+        let setlist = |cal_fw: bool| {
+            let mut inst = Install::new(items.clone(), None);
+            for (i, p) in paths.iter().enumerate() {
+                if let Some(p) = p {
+                    inst.downloaded(i, Ok(p.clone()));
+                }
+            }
+            match inst.read(presets(&items, &paths, cal_fw, level)) {
+                Decision::Commit(sl) => (sl, inst),
+                d => panic!("{d:?}"),
+            }
+        };
+        let (sl, inst) = setlist(true);
+        assert_eq!(inst.done_count(), 2, "a file that doesn't read isn't counted");
+        assert!(matches!(inst.steps[2], Step::Failed(_)));
         assert_eq!((sl.name.as_str(), sl.slots.len()), (SETLIST_NAME, NUM_SLOTS));
         let p = &sl.slots[0];
         assert_eq!(p.name, "Deluxe Reverb");
@@ -418,7 +614,7 @@ mod tests {
         assert!(!sl.slots[svt].fx[FX_REVERB].enabled);
 
         // Firmware without NAM calibration: the Level knob carries Auto-Match.
-        let old = inst.setlist(false);
+        let (old, _) = setlist(false);
         assert_eq!(old.slots[0].nam_cal.units[0].out_mode, TonexNamOutMode::Raw);
         assert_eq!(old.slots[0].fx[FX_NAM1].p[1], tonex::nam_level_cc_for_db(2.0).0, "-18 - (-20)");
         let _ = std::fs::remove_dir_all(&dir);
