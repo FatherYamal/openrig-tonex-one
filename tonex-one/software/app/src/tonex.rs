@@ -8263,6 +8263,35 @@ impl TonexManager {
         }
     }
 
+    /// The starter pack's setlist: replaces the setlist of its name (an install again) or comes
+    /// after the others, and is selected. Nothing goes to the pedal: Push to Pedal sends it, as
+    /// any setlist. A replaced setlist that was on the pedal no longer is (the pedal holds the
+    /// old presets).
+    pub fn add_starter_pack_setlist(&mut self, setlist: TonexSetlist) {
+        let name = setlist.name.clone();
+        let idx = match self.setlists.iter().position(|s| s.name.eq_ignore_ascii_case(&name)) {
+            Some(i) => {
+                if i == self.active_setlist {
+                    // Its unsaved edits belong to the old presets.
+                    self.unsaved_drafts = [const { None }; NUM_SLOTS];
+                }
+                self.setlist_drafts.remove(&i);
+                if self.pedal_setlist == Some(i) {
+                    self.pedal_setlist = None;
+                }
+                self.setlists[i] = setlist;
+                i
+            }
+            None => {
+                self.setlists.push(setlist);
+                self.setlists.len() - 1
+            }
+        };
+        // On the same setlist this reloads the slot shown from the new presets.
+        self.switch_setlist(idx);
+        self.error = None;
+    }
+
     fn push_active_setlist_to_pedal(&mut self) {
         let pedal = self.pedal_name();
         let presets = self.presets().to_vec();
@@ -10476,6 +10505,31 @@ mod undo_tests {
 
     fn set(m: &mut TonexManager, block: usize, pidx: usize, value: u8) {
         m.apply(TonexIntent::SetFxParam { block, pidx, value });
+    }
+
+    /// The starter pack comes as a setlist of its own and is selected; nothing goes to the pedal.
+    /// Downloading it again replaces that setlist, which then is no longer the one on the pedal.
+    #[test]
+    fn the_starter_pack_is_a_setlist_that_an_install_again_replaces() {
+        let mut m = mgr();
+        let before = m.setlists.len();
+        let pack = |name: &str| {
+            let mut sl = TonexSetlist::empty(crate::starter_pack::SETLIST_NAME);
+            sl.slots[0].name = name.into();
+            sl
+        };
+        m.add_starter_pack_setlist(pack("Deluxe Reverb"));
+        assert_eq!(m.setlists.len(), before + 1);
+        assert_eq!(m.active_setlist, before);
+        assert_eq!(m.presets()[0].name, "Deluxe Reverb");
+
+        m.pedal_setlist = Some(before);
+        m.switch_setlist(0);
+        m.add_starter_pack_setlist(pack("Twin Reverb"));
+        assert_eq!(m.setlists.len(), before + 1, "replaced, not added");
+        assert_eq!((m.active_setlist, m.presets()[0].name.as_str()), (before, "Twin Reverb"));
+        assert_eq!(m.pedal_setlist, None, "the pedal still holds the old presets");
+        assert_ne!(m.setlists[0].name, crate::starter_pack::SETLIST_NAME, "other setlists stay");
     }
 
     #[test]

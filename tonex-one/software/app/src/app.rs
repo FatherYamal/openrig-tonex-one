@@ -28,6 +28,8 @@ pub struct TonexOneRig {
     tone3000: openrig_tone3000::Browser,
     /// TONE3000 downloads waiting to load into the pedal (they wait while a cab-IR question is open).
     tone3000_loads: crate::tone3000::PendingLoads,
+    /// The starter pack being downloaded (or the last one, for its results).
+    starter_pack: Option<crate::starter_pack::Install>,
     tonex: crate::tonex::TonexManager,
     fw_boot: crate::sdp::FirmwareBootState,
     ui: UiState,
@@ -131,6 +133,7 @@ impl RigModule for TonexOneRig {
             },
             tone3000: openrig_tone3000::Browser::new(cc.egui_ctx.clone(), openrig_tone3000::app_info(&Self::meta()), crate::tone3000::dirs(), Some(crate::tone3000::playable)),
             tone3000_loads: Default::default(),
+            starter_pack: None,
             tonex: crate::tonex::TonexManager::new(cc.egui_ctx.clone()),
             fw_boot: crate::sdp::FirmwareBootState::new(),
             ui: UiState::default(),
@@ -286,6 +289,27 @@ impl RigModule for TonexOneRig {
             self.tone3000_loaded(l);
         }
         self.tone3000.publish(ctx);
+        // Starter pack: when the downloads end, what came becomes the "Starter pack" setlist.
+        for ev in self.tone3000.take_pack() {
+            if let Some(inst) = self.starter_pack.as_mut().filter(|i| !i.finished()) {
+                match ev {
+                    openrig_tone3000::PackEvent::Item(i, r) => inst.downloaded(i, r),
+                    openrig_tone3000::PackEvent::Over => {
+                        inst.end();
+                        if inst.done_count() > 0 {
+                            let setlist = inst.setlist(self.tonex.nam_cal_supported());
+                            self.tonex.add_starter_pack_setlist(setlist);
+                            self.tonex.status = Some(format!(
+                                "Starter pack: {} of {} presets in the \"{}\" setlist - click \"Push to Pedal\" to load it",
+                                inst.done_count(),
+                                inst.items.len(),
+                                crate::starter_pack::SETLIST_NAME
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         if let Some(load) = self.tone3000_loads.next(self.tonex.ir_prompt.is_some()) {
             self.tonex.apply(load);
         }
@@ -519,6 +543,9 @@ impl RigModule for TonexOneRig {
         if self.ui.tone3000.open {
             views::tone3000::show(ctx, &self.tone3000, &mut self.ui.tone3000, &self.tonex, &mut out);
         }
+        if self.ui.starter_pack.open {
+            views::starter_pack::show(ctx, &self.tonex, &self.tone3000, self.starter_pack.as_ref(), &mut self.ui.starter_pack, &mut out);
+        }
 
         for intent in out {
             self.apply(intent, shell);
@@ -748,6 +775,23 @@ impl TonexOneRig {
         match intent {
             Intent::Tone3000(r) => self.tone3000.request(r),
             Intent::Tone3000Load(l) => self.tone3000_loaded(l),
+            Intent::OpenTone3000 => {
+                self.ui.tone3000.open = true;
+                self.tone3000.rescan();
+            }
+            Intent::StarterPackOpen => {
+                self.ui.starter_pack.items = crate::starter_pack::items();
+                self.ui.starter_pack.open = true;
+            }
+            Intent::StarterPackInstall => {
+                if self.tone3000.busy.is_none() {
+                    let inst = crate::starter_pack::Install::new(crate::starter_pack::items());
+                    self.tone3000.request(openrig_tone3000::Request::DownloadPack(inst.jobs()));
+                    if self.tone3000.busy.is_some() {
+                        self.starter_pack = Some(inst);
+                    }
+                }
+            }
             Intent::MidiReconnect => match self.midi.as_mut() {
                 Some(m) => m.rescan(),
                 None => self.connect_midi(),
