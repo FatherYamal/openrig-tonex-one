@@ -16,6 +16,11 @@ use std::path::{Path, PathBuf};
 const BUILT_IN: &str = include_str!("starter_pack.json");
 
 /// The setlist's name (an install again replaces the setlist of this name).
+/// Shown with each pack capture: the cab and mic are in the capture.
+pub const FULL_RIG: &str = "Full rig (cab in capture)";
+/// The first line of each pack preset's notes.
+pub const FULL_RIG_NOTE: &str = "Full rig: amp, cab and mic are in the capture, so Cab 1 and Cab 2 stay off.";
+
 pub const SETLIST_NAME: &str = "Starter pack";
 
 /// One preset of the pack.
@@ -205,7 +210,9 @@ pub fn preset(item: &PackItem, path: &Path, cal_fw: bool) -> Option<TonexPreset>
     p.nam1_loudness_db = ex.loudness_db;
     p.nam1_input_dbu = ex.input_level_dbu;
     p.nam1_output_dbu = ex.output_level_dbu;
-    let mut meta = Vec::new();
+    // Every pack item is a full rig: say so where the capture is shown, since the Cab blocks
+    // being off would otherwise read as "no cab at all".
+    let mut meta = vec![FULL_RIG.to_string()];
     if let Some(l) = ex.loudness_db {
         meta.push(format!("Loudness {l:.1} dB"));
     }
@@ -246,7 +253,7 @@ pub fn preset(item: &PackItem, path: &Path, cal_fw: bool) -> Option<TonexPreset>
             p.fx[i] = TonexFxBlock { enabled: true, model: fx.model & 7, p: fx.p.map(|v| v & 0x7F) };
         }
     }
-    p.notes = credit(item, path);
+    p.notes = format!("{FULL_RIG_NOTE}\n{}", credit(item, path));
     Some(p)
 }
 
@@ -395,7 +402,10 @@ mod tests {
         assert_eq!(p.fx[FX_NAM1].p[1], 64, "Level at 0 dB: the calibration matches the loudness");
         assert!(p.fx[FX_NAM1].enabled && !p.fx[FX_CAB1].enabled && !p.fx[FX_CAB2].enabled && !p.fx[FX_EQ].enabled);
         assert!(p.fx[FX_REVERB].enabled && p.fx[FX_REVERB].model == 2, "a Fender gets the spring");
-        assert!(p.notes.starts_with("TONE3000: Fender Deluxe Reverb by sdatkinson") && p.notes.ends_with("/tones/65227"), "{}", p.notes);
+        let (rig, credit) = p.notes.split_once('\n').expect("two lines");
+        assert_eq!(rig, FULL_RIG_NOTE);
+        assert!(p.nam1_meta_note.starts_with(FULL_RIG), "{}", p.nam1_meta_note);
+        assert!(credit.starts_with("TONE3000: Fender Deluxe Reverb by sdatkinson") && credit.ends_with("/tones/65227"), "{}", p.notes);
         assert!(crate::tonex::preset_holds_something(p));
 
         assert!(!crate::tonex::preset_holds_something(&sl.slots[1]), "a preset that didn't come stays empty");
