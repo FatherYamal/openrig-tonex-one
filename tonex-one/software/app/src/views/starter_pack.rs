@@ -147,7 +147,11 @@ pub fn show(ctx: &egui::Context, tonex: &TonexManager, t: &Browser, install: Opt
                 (true, true) => "Download again",
                 (true, false) => "Download",
             };
-            let button = ui.add_enabled(ok, egui::Button::new(RichText::new(label).strong()));
+            // Light green like Push to Pedal: the step forward.
+            let go = egui::Button::new(RichText::new(label).strong().color(egui::Color32::from_rgb(10, 36, 18)))
+                .fill(egui::Color32::from_rgb(120, 222, 150))
+                .min_size(egui::vec2(0.0, 26.0));
+            let button = ui.add_enabled(ok, go);
             let button = if exists && !draft.replace {
                 button.on_disabled_hover_text("Tick \"Replace…\" above first")
             } else if !t.signed_in {
