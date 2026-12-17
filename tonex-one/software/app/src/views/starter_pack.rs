@@ -6,6 +6,7 @@ use crate::starter_pack::{Install, PackItem, Step, SETLIST_NAME};
 use crate::theme;
 use crate::tonex::TonexManager;
 use eframe::egui::{self, RichText};
+use openrig_core::text_field::TextField;
 use openrig_tone3000::{Browser, Request};
 
 /// The window's own state.
@@ -16,6 +17,10 @@ pub struct Draft {
     pub replace: bool,
     /// The pack, read when the window opens.
     pub items: Vec<PackItem>,
+    /// The TONE3000 key being typed (a build without one).
+    pub key: String,
+    /// "Sign in and download" was clicked: the download starts once the sign-in comes back.
+    pub download_after_sign_in: bool,
 }
 
 pub fn show(ctx: &egui::Context, tonex: &TonexManager, t: &Browser, install: Option<&Install>, draft: &mut Draft, out: &mut Vec<Intent>) {
@@ -98,34 +103,66 @@ pub fn show(ctx: &egui::Context, tonex: &TonexManager, t: &Browser, install: Opt
                 return;
             }
             if t.key.is_none() {
-                ui.label(RichText::new("TONE3000 is not set up yet.").color(theme::WARN));
-                if ui.button("Open TONE3000…").clicked() {
-                    out.push(Intent::OpenTone3000);
-                }
-            } else if !t.signed_in && t.busy.is_some() {
+                // Step 1 of 2, once: the app's TONE3000 key (each user's own; builds carry none).
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("1. Connect this app to TONE3000 (once)").strong());
+                    ui.label("On tone3000.com: sign in (or create a free account), then Settings → API Keys → create a key and copy the publishable one (t3k_pub_…).");
+                    ui.hyperlink_to("Open TONE3000 settings", "https://www.tone3000.com/settings");
+                    ui.horizontal(|ui| {
+                        let w = (ui.available_width() - 80.0).clamp(120.0, 300.0);
+                        TextField::singleline(&mut draft.key).title("TONE3000 publishable key").hint("t3k_pub_…").with(move |te| te.desired_width(w)).show(ui);
+                        if ui.add_enabled(!draft.key.trim().is_empty(), egui::Button::new("Save")).clicked() {
+                            out.push(Intent::Tone3000(Request::SetKey(std::mem::take(&mut draft.key))));
+                        }
+                    });
+                    ui.label(RichText::new("Never paste the secret key (t3k_cs_…) into any app.").size(11.0).color(theme::MUTED));
+                    ui.label(RichText::new("2. Then: sign in and download.").color(theme::MUTED));
+                });
+                return;
+            }
+            if !t.signed_in && t.busy.is_some() {
                 // The browser has TONE3000's sign-in open: say so, the dialog is not stuck.
                 ui.spinner();
-                ui.label(RichText::new("Sign in on the TONE3000 page in your browser; it comes back here by itself.").color(theme::MUTED));
-                if let Some(url) = &t.waiting {
-                    ui.hyperlink_to("Open the page again", url).on_hover_text("If the tab was closed or didn't open");
-                }
-                if ui.small_button("Cancel").clicked() {
-                    out.push(Intent::Tone3000(Request::Cancel));
-                }
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Sign in on the TONE3000 page in your browser and allow this app.").strong());
+                    ui.label(
+                        RichText::new(if draft.download_after_sign_in { "It comes back here by itself and the download starts." } else { "It comes back here by itself." })
+                            .color(theme::MUTED),
+                    );
+                    ui.horizontal(|ui| {
+                        if let Some(url) = &t.waiting {
+                            ui.hyperlink_to("Open the page again", url).on_hover_text("If the tab was closed or didn't open");
+                        }
+                        if ui.small_button("Cancel").clicked() {
+                            draft.download_after_sign_in = false;
+                            out.push(Intent::Tone3000(Request::Cancel));
+                        }
+                    });
+                });
+                return;
+            }
+            let ok = (!exists || draft.replace) && t.busy.is_none();
+            let label = match (t.signed_in, exists) {
+                (false, _) => "Sign in and download…",
+                (true, true) => "Download again",
+                (true, false) => "Download",
+            };
+            let button = ui.add_enabled(ok, egui::Button::new(RichText::new(label).strong()));
+            let button = if exists && !draft.replace {
+                button.on_disabled_hover_text("Tick \"Replace…\" above first")
             } else if !t.signed_in {
-                ui.label(RichText::new("Sign in to TONE3000 first.").color(theme::WARN));
-                if ui.button("Sign in…").on_hover_text("Opens TONE3000's sign-in in your browser").clicked() {
+                button.on_hover_text("Opens TONE3000's sign-in in your browser (new? your email and the code they send is the whole account); the download starts when it comes back")
+            } else {
+                button
+            };
+            if button.clicked() {
+                if t.signed_in {
+                    out.push(Intent::StarterPackInstall);
+                } else {
+                    draft.download_after_sign_in = true;
                     out.push(Intent::Tone3000(Request::SignIn));
                 }
-            } else {
-                let ok = (!exists || draft.replace) && t.busy.is_none();
-                let label = if exists { "Download again" } else { "Download" };
-                let button = ui.add_enabled(ok, egui::Button::new(RichText::new(label).strong()));
-                let button = if exists && !draft.replace { button.on_disabled_hover_text("Tick \"Replace…\" above first") } else { button };
-                if button.clicked() {
-                    out.push(Intent::StarterPackInstall);
-                    draft.replace = false;
-                }
+                draft.replace = false;
             }
         });
         if let Some(e) = &t.error {

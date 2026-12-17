@@ -289,6 +289,14 @@ impl RigModule for TonexOneRig {
             self.tone3000_loaded(l);
         }
         self.tone3000.publish(ctx);
+        // "Sign in and download": the download starts when the sign-in comes back; a sign-in that
+        // ended without it (cancelled, failed) leaves nothing waiting.
+        if self.ui.starter_pack.download_after_sign_in && self.tone3000.busy.is_none() {
+            self.ui.starter_pack.download_after_sign_in = false;
+            if self.tone3000.signed_in {
+                self.apply_starter_pack_install();
+            }
+        }
         // Starter pack: when the downloads end, what came becomes the "Starter pack" setlist.
         for ev in self.tone3000.take_pack() {
             if let Some(inst) = self.starter_pack.as_mut().filter(|i| !i.finished()) {
@@ -763,6 +771,17 @@ impl TonexOneRig {
     /// A TONE3000 file to load (a finished download, or one on this computer): queue it (it waits
     /// while a cab-IR question is open), note it in the window, and select the next slot when the
     /// window's "then the next slot" is on.
+    /// Starts the starter pack's downloads (one at a time: not while TONE3000 is busy).
+    fn apply_starter_pack_install(&mut self) {
+        if self.tone3000.busy.is_none() {
+            let inst = crate::starter_pack::Install::new(crate::starter_pack::items());
+            self.tone3000.request(openrig_tone3000::Request::DownloadPack(inst.jobs()));
+            if self.tone3000.busy.is_some() {
+                self.starter_pack = Some(inst);
+            }
+        }
+    }
+
     fn tone3000_loaded(&mut self, l: openrig_tone3000::Loaded) {
         let names: Vec<String> = self.tonex.presets().iter().map(|p| p.name.clone()).collect();
         if let Some(next) = self.ui.tone3000.loaded(&l, &crate::tone3000::target(self.tonex.pedal_name(), &names, [None, None], false)) {
@@ -783,15 +802,7 @@ impl TonexOneRig {
                 self.ui.starter_pack.items = crate::starter_pack::items();
                 self.ui.starter_pack.open = true;
             }
-            Intent::StarterPackInstall => {
-                if self.tone3000.busy.is_none() {
-                    let inst = crate::starter_pack::Install::new(crate::starter_pack::items());
-                    self.tone3000.request(openrig_tone3000::Request::DownloadPack(inst.jobs()));
-                    if self.tone3000.busy.is_some() {
-                        self.starter_pack = Some(inst);
-                    }
-                }
-            }
+            Intent::StarterPackInstall => self.apply_starter_pack_install(),
             Intent::MidiReconnect => match self.midi.as_mut() {
                 Some(m) => m.rescan(),
                 None => self.connect_midi(),

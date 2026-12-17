@@ -263,6 +263,8 @@ pub struct Browser {
     pub downloading: Option<u64>,
     /// Waiting on TONE3000's page in the browser: its address.
     pub waiting: Option<String>,
+    /// That page is TONE3000's tone picker (it comes back with a tone), not a sign-in alone.
+    pub picking: bool,
     pub error: Option<String>,
     /// A note that isn't an error ("signed in, nothing picked").
     pub info: Option<String>,
@@ -362,6 +364,7 @@ impl Browser {
             busy: None,
             downloading: None,
             waiting: None,
+            picking: false,
             error: None,
             info: None,
             search: None,
@@ -568,9 +571,15 @@ impl Browser {
                 }
                 Err(e) => self.error = Some(e),
             },
-            Request::SignIn => self.start("Waiting for the TONE3000 sign-in in your browser…", Job::SignIn),
+            Request::SignIn => {
+                self.picking = false;
+                self.start("Waiting for the TONE3000 sign-in in your browser…", Job::SignIn)
+            }
             Request::DownloadPack(items) => self.start("Downloading the pack…", Job::Pack(items)),
-            Request::Pick(filter) => self.start("Opening TONE3000 in your browser…", Job::Pick(filter)),
+            Request::Pick(filter) => {
+                self.picking = true;
+                self.start("Opening TONE3000 in your browser…", Job::Pick(filter))
+            }
             Request::Search(s) => {
                 let page = s.page.max(1);
                 self.start("Searching…", Job::Page { source: Source::Search(s), page, append: false });
