@@ -185,6 +185,8 @@ void board_led_set_dc(int led, int r, int g, int b) { (void)led; (void)r; (void)
 void board_led_color_idx(int led, uint8_t color_idx) { (void)led; (void)color_idx; }
 void board_led_set_order(int led, uint8_t order) { (void)led; (void)order; }
 uint8_t board_led_get_order(int led) { (void)led; return 0u; }
+int board_led_detect_alt_order(void) { return -1; }
+uint32_t board_led_alt_detected(void) { return 0xFFu; }
 int board_led_sense(uint16_t out[BOARD_LED_SENSE_VALUES]) {
     for (int i = 0; i < BOARD_LED_SENSE_VALUES; i++) out[i] = 0u;
     return BOARD_LED_SENSE_VALUES;

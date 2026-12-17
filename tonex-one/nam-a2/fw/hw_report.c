@@ -33,5 +33,6 @@ COLD_TEXT int hw_report_words(uint32_t w[HW_REPORT_WORDS]) {
     uint16_t led[BOARD_LED_SENSE_VALUES];
     board_led_sense(led);
     for (int i = 0; i < BOARD_LED_SENSE_VALUES; i += 2) w[n++] = (uint32_t)led[i] | ((uint32_t)led[i + 1] << 16);
+    w[n++] = board_led_alt_detected();
     return n;
 }

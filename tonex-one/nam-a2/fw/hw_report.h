@@ -20,12 +20,14 @@
  *            ALT blue; low half = ADC reading with the 100 kOhm pull-up, high half = 22 kOhm.
  *            On the ToneX One these pins are also ADC inputs, so the reading is the LED's forward
  *            voltage at a few uA (about 0.8 mV per count), which differs between LED dies and parts.
+ *   [47]     (v1.3.76) the ALT colour order the boot read from that fingerprint: 0 as wired, 1 green
+ *            and blue swapped, 0x7F unclear, 0xFF not read. An order the user saved replaces it.
  * Never read: the OTPMK and SW_GP2 keys, the SJC response and the SRK hashes. */
 
 #include <stdint.h>
 
 #define HW_REPORT_LAYOUT_V1 1u
-#define HW_REPORT_WORDS     47
+#define HW_REPORT_WORDS     48
 
 /* Fills `w` (HW_REPORT_WORDS words). Returns the number of words written. */
 int hw_report_words(uint32_t w[HW_REPORT_WORDS]);

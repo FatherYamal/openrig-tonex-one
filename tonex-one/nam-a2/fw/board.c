@@ -2,6 +2,7 @@
 #include "cold.h"
 #include "codec.h"
 #include "qspi_ro.h"
+#include "led_fingerprint.h"
 #include "../deps/imxrt.h"
 
 const board_info_t *board_info(void) {
@@ -257,6 +258,18 @@ COLD_TEXT int board_led_sense(uint16_t out[BOARD_LED_SENSE_VALUES]) {
         *p->gdir |= p->mask;
     }
     return BOARD_LED_SENSE_VALUES;
+}
+
+static uint8_t g_led_alt_detected = 0xFFu;
+
+COLD_TEXT uint32_t board_led_alt_detected(void) { return g_led_alt_detected; }
+
+COLD_TEXT int board_led_detect_alt_order(void) {
+    uint16_t v[BOARD_LED_SENSE_VALUES];
+    board_led_sense(v);
+    const int order = led_alt_order_from(v); /* led_fingerprint.h */
+    g_led_alt_detected = (order < 0) ? 0x7Fu : (uint8_t)order;
+    return order;
 }
 
 void board_led_color_idx(int led, uint8_t color_idx) {

@@ -53,6 +53,12 @@ uint8_t board_led_get_order(int led);
  * The TONEX Pedal returns zeros. */
 #define BOARD_LED_SENSE_VALUES 8
 int board_led_sense(uint16_t out[BOARD_LED_SENSE_VALUES]);
+/* The ALT LED's colour order read from its fingerprint (v1.3.76, #25): the blue die reads far above
+ * the green one, so the pin it sits on tells whether green and blue are swapped. 0 or 1, or -1 when
+ * the reading is unclear (then nothing changes). Needs cold code. The TONEX Pedal returns -1. */
+int board_led_detect_alt_order(void);
+/* What the last board_led_detect_alt_order read: 0, 1, 0x7F unclear, 0xFF never read. */
+uint32_t board_led_alt_detected(void);
 void board_read_controls(board_controls_t *out);
 void board_delay_ms(uint32_t ms);
 void board_reboot_to_sdp(void);

@@ -34,8 +34,10 @@ const COLD_FLASH_MAX: usize = 0x2_0000;
 /// OCRAM image must stay inside this window (fw link_fw.ld; v1.3.53+ uses its whole 136 KB flash
 /// slot). Past it is the USB DMA region.
 const OCRAM_IMAGE_MAX: usize = 0x2_2000;
-pub const BUNDLED_FW_VER: (u8, u8, u8) = (1, 3, 75);
-pub const BUNDLED_FW_VERSION: &str = "v1.3.75";
+pub const BUNDLED_FW_VER: (u8, u8, u8) = (1, 3, 76);
+pub const BUNDLED_FW_VERSION: &str = "v1.3.76";
+/// Both images' own label: a test build's carries its board build (`fw_version.h` FW_BOARD_BUILD).
+const BUNDLED_IMAGE_VERSION: &str = "v1.3.76-pedal.10";
 
 /// Compiled ToneX One Open Firmware binary (`nam-a2/fw/build/tonex_nam_a2.bin`) bundled in RAM.
 pub const BUNDLED_FW_BIN: &[u8] = include_bytes!("../../../assets/firmware/tonex_nam_a2.bin");
@@ -81,8 +83,8 @@ impl FirmwareImage {
 pub const TONEX_ONE_FW: FirmwareImage = FirmwareImage {
     pedal: "ToneX One",
     ver: BUNDLED_FW_VER,
-    board_build: 0,
-    version: BUNDLED_FW_VERSION,
+    board_build: 10,
+    version: BUNDLED_IMAGE_VERSION,
     fw_bin: BUNDLED_FW_BIN,
     cold_bin: BUNDLED_COLD_BIN,
     namb_bin: BUNDLED_NAMB_BIN,
@@ -96,8 +98,8 @@ pub const TONEX_ONE_FW: FirmwareImage = FirmwareImage {
 pub const TONEX_PEDAL_FW: FirmwareImage = FirmwareImage {
     pedal: "ToneX Pedal",
     ver: BUNDLED_FW_VER,
-    board_build: 0,
-    version: BUNDLED_FW_VERSION,
+    board_build: 10,
+    version: BUNDLED_IMAGE_VERSION,
     fw_bin: include_bytes!("../../../assets/firmware/tonex_pedal.bin"),
     cold_bin: include_bytes!("../../../assets/firmware/tonex_pedal.cold.bin"),
     namb_bin: BUNDLED_NAMB_BIN,

@@ -1133,8 +1133,12 @@ typedef struct {
 } openrig_persist_lim_t;
 
 /* v1.3.74-pedal.8 (#25): the colour order of each LED (board_led_set_order), after the limiter.
- * Older firmware erases it on a header save (the LEDs then go back to the usual order). */
-#define PERSIST_LED_MAGIC 0x3144454Cu /* "LED1" */
+ * Older firmware erases it on a header save (the LEDs then go back to the usual order).
+ * v1.3.74/75 wrote "LED1" on every header save, so an all-zero LED1 only means "never set".
+ * From v1.3.76 only an order the user saved is stored, as "LED2"; without one, the ALT LED's
+ * order is read from its fingerprint at boot (board_led_detect_alt_order). */
+#define PERSIST_LED_MAGIC_V1 0x3144454Cu /* "LED1" */
+#define PERSIST_LED_MAGIC    0x3244454Cu /* "LED2" */
 typedef struct {
     uint32_t magic;
     uint8_t  order[4];                   /* BASS, MID, TREBLE, ALT: 0..BOARD_LED_ORDERS-1 */
@@ -1178,27 +1182,39 @@ COLD_TEXT static void persist_lim_load(const openrig_persist_lim_t *l) {
     if (persist_lim_valid(l)) dsp_set_out_limiter(l->enabled, l->ceil_cc);
 }
 
+/* The colour order was saved by the user (LED check, or the app putting a remembered one back), not
+ * read from the LED fingerprint: only then is it stored. */
+static uint8_t g_led_order_saved;
+
 COLD_TEXT static void persist_led_fill(openrig_persist_led_t *l) {
     memset(l, 0, sizeof(*l));
+    if (!g_led_order_saved) return; /* no record: the next boot reads the fingerprint again */
     l->magic = PERSIST_LED_MAGIC;
     for (int i = 0; i < 4; i++) l->order[i] = board_led_get_order(i);
     l->crc32 = qspi_crc32((const uint8_t *)l, (uint32_t)offsetof(openrig_persist_led_t, crc32));
 }
 
+/* A stored order the user set: LED2, or an LED1 that isn't all zero (v1.3.74/75 only wrote a
+ * non-zero order after an LED check). */
 COLD_TEXT static int persist_led_valid(const openrig_persist_led_t *l) {
-    return l->magic == PERSIST_LED_MAGIC &&
-           l->crc32 == qspi_crc32((const uint8_t *)l, (uint32_t)offsetof(openrig_persist_led_t, crc32));
+    if (l->magic != PERSIST_LED_MAGIC && l->magic != PERSIST_LED_MAGIC_V1) return 0;
+    if (l->crc32 != qspi_crc32((const uint8_t *)l, (uint32_t)offsetof(openrig_persist_led_t, crc32))) return 0;
+    if (l->magic == PERSIST_LED_MAGIC) return 1;
+    return (l->order[0] | l->order[1] | l->order[2] | l->order[3]) != 0u;
 }
 
 COLD_TEXT static int persist_led_same(const openrig_persist_led_t *l) {
+    if (!g_led_order_saved) return !persist_led_valid(l);
     openrig_persist_led_t now;
     persist_led_fill(&now);
-    return persist_led_valid(l) && memcmp(l, &now, sizeof(now)) == 0;
+    return memcmp(l, &now, sizeof(now)) == 0;
 }
 
+/* A saved order wins over the one the boot read from the ALT LED's fingerprint. */
 COLD_TEXT static void persist_led_load(const openrig_persist_led_t *l) {
     if (!persist_led_valid(l)) return;
     for (int i = 0; i < 4; i++) board_led_set_order(i, l->order[i]);
+    g_led_order_saved = 1u;
 }
 
 COLD_TEXT static void persist_tmp_fill(openrig_persist_tmp_t *t) {
@@ -3398,7 +3414,10 @@ COLD_TEXT static void handle_sysex_cmd(uint8_t cmd, const uint8_t *p, int plen) 
             uint8_t saved = 0x7Fu;
             if (sub == 1u && plen >= 6) {
                 for (int i = 0; i < 4; i++) board_led_set_order(i, p[1 + i]);
-                if (p[5] == 1u) saved = persist_save_header_settings();
+                if (p[5] == 1u) {
+                    g_led_order_saved = 1u; /* the user's order from now on, over the fingerprint */
+                    saved = persist_save_header_settings();
+                }
             }
             uint8_t ack[12] = { 0xF0, 0x7D, 0x4E, 0x32, 0x0E, 1u,
                                 board_led_get_order(0), board_led_get_order(1),
@@ -4059,6 +4078,12 @@ void fw_main(void) {
     /* External 16 MB SDRAM (SEMC). Failure is non-fatal: audio keeps working;
      * looper / cold-code / Acoustic Sim / Freeze / Align Delay simply stay unavailable. */
     (void)sdram_init();
+    /* The ALT LED's colour order from its fingerprint (v1.3.76, #25), before the first light; an
+     * order the user saved replaces it when the persisted header loads below. */
+    if (cold_code_ready()) {
+        int alt = board_led_detect_alt_order();
+        if (alt >= 0) board_led_set_order(3, (uint8_t)alt);
+    }
 
     /* Boot animation: quick cyan sweep across LEDs */
     for (int l = 0; l < 4; l++) {

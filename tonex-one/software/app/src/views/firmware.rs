@@ -15,8 +15,21 @@ use pod_midi::tonex::InstalledFirmware;
 mod hw_check;
 pub use hw_check::HwCheckUi;
 
-/// The hardware check card is for testers on the experimental pedal track, not public releases.
-const SHOW_HW_CHECK: bool = cfg!(feature = "hw-check");
+/// The hardware check card is for testers, not public releases: a build with the `hw-check` feature,
+/// or any pre-release (v1.5.17-pedal.10), so every platform's test build has it with no build flag.
+const SHOW_HW_CHECK: bool = cfg!(feature = "hw-check") || is_prerelease(env!("CARGO_PKG_VERSION"));
+
+const fn is_prerelease(version: &str) -> bool {
+    let b = version.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'-' {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
 
 const MODAL_W: f32 = 500.0;
 
@@ -830,7 +843,9 @@ pub fn show(
                 };
                 step_header(ui, "1", s1_tone, "Test Firmware in RAM", theme::TEXT, badge, badge_col);
 
-                let s1_desc = if ram_only {
+                let s1_desc = if ram_only && !is_pedal {
+                    "This test build runs in RAM only. Nothing is written to the pedal: unplugging it brings back the firmware installed on it."
+                } else if ram_only {
                     "Runs in RAM only, the only way OpenRig runs on the ToneX Pedal for now. Nothing is written to it: unplugging its power brings back IK's firmware and presets."
                 } else if already_installed {
                     "Loads into RAM for testing or reflashing — does not write to flash."
@@ -908,9 +923,15 @@ pub fn show(
                 inline_callout(
                     ui,
                     theme::CYAN,
-                    "ToneX Pedal test build: presets and settings last until the pedal powers off. Nothing is \
-                     ever written to this pedal: no install or restore yet, so its flash and IK's presets are never \
-                     touched. Please report what works and what doesn't in GitHub issue #32.",
+                    if is_pedal {
+                        "ToneX Pedal test build: presets and settings last until the pedal powers off. Nothing is \
+                         ever written to this pedal: no install or restore yet, so its flash and IK's presets are \
+                         never touched. Please report what works and what doesn't in GitHub issue #32."
+                    } else {
+                        "ToneX One test build, for the hardware check: it runs from RAM and is never installed, so \
+                         the firmware on your pedal stays as it is. Please paste your hardware report in GitHub \
+                         issue #25."
+                    },
                 );
                 if connected && SHOW_HW_CHECK {
                     ui.add_space(6.0);

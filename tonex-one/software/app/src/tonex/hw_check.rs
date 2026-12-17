@@ -9,6 +9,10 @@ use pod_midi::tonex::{Board, TonexEvent, TonexMidi, HW_REPORT_WORDS};
 use std::path::PathBuf;
 use std::time::Instant;
 
+/// The report word with the ALT colour order the pedal read from its LED fingerprint at power-up
+/// (fw v1.3.76 `board_led_alt_detected`): 0 as wired, 1 green and blue swapped, 0x7F unclear.
+const ALT_DETECTED_WORD: usize = 47;
+
 /// Each LED's colour order, as the pedal reports it: BASS, MID, TREBLE, ALT.
 pub type LedOrders = [u8; 4];
 
@@ -168,6 +172,16 @@ pub fn report_text(
         let (a, b) = led(i);
         s += &format!("{name:<9} pin {:>4} mV (100k) {:>4} mV (22k)\n", mv(a), mv(b));
     }
+    // Word 47 (fw v1.3.76): the ALT colour order the pedal read from that fingerprint at power-up.
+    if has_fingerprint && words.len() > ALT_DETECTED_WORD {
+        let how = match w(ALT_DETECTED_WORD) {
+            0 => "as wired",
+            1 => "green and blue swapped",
+            0x7F => "unclear, left as wired",
+            _ => "not read",
+        };
+        s += &format!("ALT colours at power-up: {how} (from the fingerprint)\n");
+    }
     if let Some((orders, checked)) = led_order {
         let o = orders.map(|o| o.to_string()).join(" ");
         let how = if checked { "from the LED check just now" } else { "LED check not run" };
@@ -223,5 +237,12 @@ mod tests {
         z[46] = 0;
         let t = report_text(&z, "ToneX Pedal", "v1.3.74-pedal.8", None, None);
         assert!(t.contains("LED fingerprint: not read on this pedal\n") && !t.contains("ALT blue"));
+        assert!(!t.contains("ALT colours at power-up"), "a 47-word report (v1.3.75) has no detection");
+        let mut d = w.clone();
+        d.push(1);
+        let t = report_text(&d, "ToneX One", "v1.3.76-pedal.10", None, None);
+        assert!(t.contains("ALT colours at power-up: green and blue swapped (from the fingerprint)\n"));
+        *d.last_mut().unwrap() = 0x7F;
+        assert!(report_text(&d, "ToneX One", "v1.3.76", None, None).contains("unclear, left as wired"));
     }
 }
