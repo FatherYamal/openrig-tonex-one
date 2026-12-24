@@ -2453,7 +2453,8 @@ fn run_pedal_pull(
                                 Some(TonexEvent::SlotAssetChunk { ok, slot: s, kind: k, offset, data, .. })
                                     if s == slot && k == item.kind =>
                                 {
-                                    if ok && offset as usize == buf.len() {
+                                    // An empty chunk is no progress: it counts as a failed attempt.
+                                    if ok && offset as usize == buf.len() && !data.is_empty() {
                                         buf.extend_from_slice(&data);
                                         retries = 0;
                                         got_chunk = true;
@@ -15161,6 +15162,98 @@ mod undo_tests {
         let data = fake_pedal_pull(NUM_SLOTS as u8, Some(3));
         assert_eq!(data.failure, Some(PullFailure::LinkLost));
         assert!(data.slots.len() <= 3);
+    }
+
+    /// A pedal that answers every chunk request with a valid but empty chunk made no progress and
+    /// reset the retry count each time, so the pull never ended.
+    #[test]
+    fn pull_worker_gives_up_on_a_file_whose_chunks_come_back_empty() {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        struct EmptyChunkOut {
+            chunk_requests: Arc<AtomicU64>,
+            cancel: Arc<AtomicBool>,
+            sink: Arc<std::sync::Mutex<Option<openrig_midi::InputSink>>>,
+        }
+        impl openrig_midi::OutputPort for EmptyChunkOut {
+            fn send(&mut self, b: &[u8]) -> bool {
+                let reply = match *b {
+                    [0xF0, 0x7D, 0x4E, 0x32, 0x36, 5, tok, 0xF7] => Some(vec![0xF0, 0x7D, 0x4E, 0x32, 0x76, 5, tok, 0, 0xF7]),
+                    // A stored preset (the layout of pod-midi's `state_dump` test helper).
+                    [0xF0, 0x7D, 0x4E, 0x32, 0x25, slot, 0xF7] => {
+                        let mut v = vec![0xF0, 0x7D, 0x4E, 0x32, 0x63, slot, 1, 0, FX_NUM_BLOCKS as u8];
+                        v.extend(0..FX_NUM_BLOCKS as u8);
+                        for i in 0..FX_NUM_BLOCKS as u8 {
+                            v.extend([i % 2, 0, i, 10 + i, 20 + i, 30 + i]);
+                        }
+                        v.extend([0u8; FX_NUM_BLOCKS]);
+                        v.extend([1, 0, 64, 100, 100, 0, 127, 0, 77]);
+                        v.extend([0u8; 2 + 24 + 32 + 12]);
+                        v.extend([0, 127, 0]);
+                        v.extend([FX_DRIVE as u8, 0, FX_DRIVE as u8, 1]);
+                        v.extend([11, 22, 33, 44, 55, 3, 1]);
+                        v.push(0xF7);
+                        Some(v)
+                    }
+                    // One capture of 4 bytes named "x"; no NAM2, no IRs.
+                    [0xF0, 0x7D, 0x4E, 0x32, 0x55, slot, 0xF7] => {
+                        let mut v = vec![0xF0, 0x7D, 0x4E, 0x32, 0x1E, slot];
+                        v.extend([1, 0, 4, 0, 0, 0, 0, 0, 1, b'x']);
+                        v.extend([0u8; 9 * 3]);
+                        v.push(0xF7);
+                        Some(v)
+                    }
+                    // Status ok, length 0, CRC32 of nothing (0), 7-bit packed.
+                    [0xF0, 0x7D, 0x4E, 0x32, 0x56, slot, kind, off_hi, off_lo, _, _, 0xF7] => {
+                        if self.chunk_requests.fetch_add(1, Ordering::Relaxed) >= 20 {
+                            self.cancel.store(true, Ordering::Relaxed);
+                        }
+                        Some(vec![0xF0, 0x7D, 0x4E, 0x32, 0x1F, 0, slot, kind, off_hi, off_lo, 0, 0, 0, 0, 0, 0, 0, 0xF7])
+                    }
+                    _ => None,
+                };
+                if let (Some(r), Some(sink)) = (reply, self.sink.lock().unwrap().as_mut()) {
+                    sink(&r);
+                }
+                true
+            }
+        }
+        struct EmptyChunkPedal {
+            chunk_requests: Arc<AtomicU64>,
+            cancel: Arc<AtomicBool>,
+            sink: Arc<std::sync::Mutex<Option<openrig_midi::InputSink>>>,
+        }
+        impl openrig_midi::Backend for EmptyChunkPedal {
+            fn inputs(&mut self) -> Vec<(String, String)> {
+                vec![("in".into(), "ToneX One".into())]
+            }
+            fn outputs(&mut self) -> Vec<(String, String)> {
+                vec![("out".into(), "ToneX One".into())]
+            }
+            fn open_input(&mut self, _: &str, sink: openrig_midi::InputSink) -> Result<openrig_midi::InputConnection, String> {
+                *self.sink.lock().unwrap() = Some(sink);
+                Ok(Box::new(()))
+            }
+            fn open_output(&mut self, _: &str) -> Result<Box<dyn openrig_midi::OutputPort>, String> {
+                Ok(Box::new(EmptyChunkOut {
+                    chunk_requests: Arc::clone(&self.chunk_requests),
+                    cancel: Arc::clone(&self.cancel),
+                    sink: Arc::clone(&self.sink),
+                }))
+            }
+        }
+
+        let chunk_requests = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut backend = EmptyChunkPedal { chunk_requests: Arc::clone(&chunk_requests), cancel: Arc::clone(&cancel), sink: Default::default() };
+        let mut dev = TonexMidi::connect_via(&mut backend, Arc::new(|| {}), "test").expect("fake pedal");
+        let data = run_pedal_pull(&mut dev, 0, 1, true, false, &cancel, &|| {});
+
+        assert!(!cancel.load(Ordering::Relaxed), "the pull ended by itself");
+        assert_eq!(chunk_requests.load(Ordering::Relaxed), 4, "one request and three retries");
+        assert_eq!(data.failure, None);
+        assert_eq!(data.slots.len(), 1, "the preset itself still imports");
+        assert!(data.slots[0].stored.is_some() && data.slots[0].assets_meta.is_some());
+        assert!(data.slots[0].downloaded.is_empty());
     }
 
     #[test]
