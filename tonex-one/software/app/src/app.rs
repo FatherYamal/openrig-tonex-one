@@ -886,14 +886,7 @@ impl TonexOneRig {
 
     /// Copies the verified stock backup `src` to `dst` (with its `.sha256` where the OS allows).
     fn export_backup_copy(&mut self, src_bin: &std::path::Path, dst_bin: &std::path::Path, shell: &mut CoreShell) {
-        let copied = std::fs::copy(src_bin, dst_bin).map_err(|e| e.to_string()).and_then(|_| {
-            let src_sha = src_bin.with_extension("sha256");
-            if crate::file_requests::SIDE_FILES && src_sha.exists() {
-                let _ = std::fs::copy(&src_sha, dst_bin.with_extension("sha256"));
-            }
-            crate::file_requests::finish_save(dst_bin)
-        });
-        match copied {
+        match copy_backup(src_bin, dst_bin).and_then(|()| crate::file_requests::finish_save(dst_bin)) {
             Ok(()) => {
                 shell.notice = Some(format!(
                     "Copied verified stock backup to {}",
@@ -1284,6 +1277,22 @@ impl TonexOneRig {
     }
 }
 
+/// Copies the stock backup `src_bin` to `dst_bin` (with its `.sha256` where the OS allows). Saved
+/// over itself (the backup's own file picked in the backups folder) nothing is copied: the copy
+/// would empty the file before reading it, and the pedal's only stock backup would be gone.
+fn copy_backup(src_bin: &std::path::Path, dst_bin: &std::path::Path) -> Result<(), String> {
+    let same_file = std::fs::canonicalize(src_bin).is_ok_and(|src| std::fs::canonicalize(dst_bin).ok() == Some(src));
+    if same_file {
+        return Ok(());
+    }
+    std::fs::copy(src_bin, dst_bin).map_err(|e| e.to_string())?;
+    let src_sha = src_bin.with_extension("sha256");
+    if crate::file_requests::SIDE_FILES && src_sha.exists() {
+        let _ = std::fs::copy(&src_sha, dst_bin.with_extension("sha256"));
+    }
+    Ok(())
+}
+
 /// Runs a controller's or key's action on the pedal. Previous / next preset step the way the
 /// footswitch does (Stage view's order), which only the views know.
 fn run_control_action(tonex: &mut crate::tonex::TonexManager, action: pod_midi::router::TonexAction) {
@@ -1300,5 +1309,35 @@ fn run_control_action(tonex: &mut crate::tonex::TonexManager, action: pod_midi::
             tonex.apply(crate::tonex::TonexIntent::SelectBank(bank as usize));
         }
         a => tonex.apply_midi_action(a),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "Save a copy" with the backup's own file picked (the dialog suggests its name) must leave
+    /// the backup and its `.sha256` as they are: `std::fs::copy` onto itself empties the file.
+    #[test]
+    fn a_backup_copied_over_itself_stays_whole() {
+        let dir = std::env::temp_dir().join(format!("openrig-backup-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (bin, sha) = (dir.join("stock.bin"), dir.join("stock.sha256"));
+        std::fs::write(&bin, b"stock flash").unwrap();
+        std::fs::write(&sha, "abc  stock.bin\n").unwrap();
+
+        copy_backup(&bin, &bin).unwrap();
+        // The same file by another spelling of its path.
+        copy_backup(&bin, &dir.join(".").join("stock.bin")).unwrap();
+        assert_eq!(std::fs::read(&bin).unwrap(), b"stock flash");
+        assert_eq!(std::fs::read_to_string(&sha).unwrap(), "abc  stock.bin\n");
+
+        // Anywhere else it is copied, with its sidecar.
+        let out = dir.join("copy.bin");
+        copy_backup(&bin, &out).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"stock flash");
+        assert_eq!(std::fs::read_to_string(dir.join("copy.sha256")).unwrap(), "abc  stock.bin\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
