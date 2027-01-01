@@ -3663,6 +3663,16 @@ impl TonexManager {
         }
     }
 
+    /// A connected pedal with 150 slots shows them in whichever setlist is open: the pedal says
+    /// its slot count once, when it connects, and a setlist made or opened after that (a starter
+    /// pack of 18, "+", another setlist) would otherwise stay at its own length, with no way to
+    /// reach the pedal's other banks from it. Its presets stay; the new slots are empty.
+    fn fit_active_setlist_to_pedal(&mut self) {
+        if self.is_connected() && self.pedal_slot_count() >= MAX_NUM_SLOTS {
+            self.ensure_active_setlist_len(MAX_NUM_SLOTS);
+        }
+    }
+
     /// Expands the active setlist to `150` slots without losing any existing presets.
     #[allow(dead_code)]
     pub fn expand_active_setlist_to_150(&mut self) {
@@ -3701,6 +3711,7 @@ impl TonexManager {
             self.scene_rx_parts.clear();
         }
         self.active_setlist = idx;
+        self.fit_active_setlist_to_pedal();
         let target_len = self
             .setlists
             .get(idx)
@@ -7103,6 +7114,7 @@ impl TonexManager {
                 self.pedal_setlist = PedalSetlist::Known(p_idx);
                 if p_idx != self.active_setlist {
                     self.active_setlist = p_idx;
+                    self.fit_active_setlist_to_pedal();
                     self.pull_prompt = None; // it asked about the setlist shown before
                     self.active_slot = new_slot;
                     self.selected_slot = new_slot;
@@ -15916,6 +15928,33 @@ mod undo_tests {
         assert_eq!(m.setlists.len(), n + 1, "edited meanwhile: a setlist of its own instead");
         assert_eq!((m.setlists[idx].slots[0].name.as_str(), m.setlists[idx].slots[1].name.as_str()), ("Mine 1", "Edited"));
         assert_eq!(m.setlists[n].slots[0].name, "Pack 1");
+    }
+
+    /// A pedal with 150 slots shows them in every setlist opened while it is connected: also in
+    /// one made after it connected (a starter pack of 18, "+"), not only the one open then.
+    #[test]
+    fn a_setlist_opened_on_a_150_slot_pedal_has_its_150_slots() {
+        let mut m = mgr();
+        m.demo_connected = true;
+        m.fw_ver = Some(pod_midi::tonex_proto::SLOTS_150_FW);
+        let mut p = TonexSetlist::empty(crate::starter_pack::SETLIST_NAME);
+        p.slots = (0..18).map(|i| TonexPreset { name: format!("Pack {}", i + 1), ..TonexPreset::default() }).collect();
+        m.commit_starter_pack(p, None);
+        assert_eq!(m.presets().len(), MAX_NUM_SLOTS, "the pack's setlist");
+        assert_eq!((m.presets()[17].name.as_str(), m.presets()[18].name.as_str()), ("Pack 18", ""), "its presets stay, the rest is empty");
+        m.apply(TonexIntent::NewSetlist);
+        assert_eq!(m.presets().len(), MAX_NUM_SLOTS, "a new setlist");
+        m.switch_setlist(0);
+        assert_eq!(m.presets().len(), MAX_NUM_SLOTS, "one that was there before");
+
+        // 16-slot firmware, and no pedal: a setlist keeps its own length.
+        for (connected, fw) in [(true, Some((1, 3, 0))), (false, None)] {
+            let mut m = mgr();
+            m.demo_connected = connected;
+            m.fw_ver = fw;
+            m.apply(TonexIntent::NewSetlist);
+            assert_eq!(m.presets().len(), LEGACY_NUM_SLOTS, "connected {connected}, firmware {fw:?}");
+        }
     }
 
     /// Slots read as TONEX Pedal banks while it is connected and after, not on a ToneX One.
